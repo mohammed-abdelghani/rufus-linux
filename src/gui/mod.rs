@@ -730,6 +730,9 @@ struct App {
     work_rx: Option<Receiver<WorkerMsg>>,
     work_tx: Sender<WorkerMsg>,
     hash_rx: Option<Receiver<Result<HashInfo>>>,
+    /// FIX(exit): set when CLOSE/the window X was pressed while a write runs;
+    /// the app exits as soon as the worker confirms the cancellation
+    exit_pending: bool,
 }
 
 enum WorkerMsg {
@@ -861,6 +864,7 @@ impl App {
             work_rx: Some(rx),
             work_tx: tx,
             hash_rx: None,
+            exit_pending: false,
         }
     }
 
@@ -919,6 +923,31 @@ impl App {
         if let Some(p) = crate::config::save_log(&self.ui.log, self.ui.persistent_log) {
             eprintln!("log saved to {}", p.display());
         }
+    }
+
+    /// CLOSE button / window X button. FIX(exit): both used to
+    /// std::process::exit(0) unconditionally, killing an in-flight write
+    /// mid-flight and leaving the device half-written with no warning. While
+    /// a write runs, exiting behaves like STOP instead: the worker is
+    /// cancelled once and the app exits when it reports Done
+    /// (see the WorkerMsg::Done handling in pump_worker).
+    fn request_exit(&mut self) {
+        if self.ui.running {
+            if !self.exit_pending {
+                self.exit_pending = true;
+                if let Some(t) = &self.ui.cancel_token {
+                    t.store(true, Ordering::Relaxed);
+                }
+                self.ui.status =
+                    crate::locale::tr(self.ui.locale, "Cancelling - Please wait...").into();
+                self.push_log(crate::locale::tr(self.ui.locale, "STOP requested"));
+                self.ui_dirty = true;
+            }
+            return;
+        }
+        self.save_settings();
+        self.save_persistent_log();
+        std::process::exit(0);
     }
 
     fn push_log(&mut self, s: impl Into<String>) {
@@ -1786,12 +1815,13 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
-                self.save_settings();
-                self.save_persistent_log();
-                el.exit();
+                // FIX(exit): route through request_exit so a running write is
+                // cancelled (and the app exits on Done) instead of being
+                // killed instantly with the device half-written
+                self.request_exit();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let s = self.window.as_ref().unwrap().scale_factor() as f32;
@@ -2001,6 +2031,13 @@ impl App {
                     // and cancellation flash their message for 3s first
                     // (Rufus PrintStatusTimeout parity)
                     self.ui.progress = None;
+                    // FIX(exit): an exit requested while the write ran
+                    // completes here, once the worker is actually done
+                    if self.exit_pending {
+                        self.save_settings();
+                        self.save_persistent_log();
+                        std::process::exit(0);
+                    }
                     match res {
                         Ok(_) => {
                             self.ui.status = crate::locale::tr(l, "Write complete.").to_string();
@@ -2528,9 +2565,9 @@ impl App {
                         }
                     }
                     Widget::Close => {
-                        self.save_settings();
-                        self.save_persistent_log();
-                        std::process::exit(0);
+                        // FIX(exit): same confirm-or-cancel path as the window
+                        // X button — never kill a running write directly
+                        self.request_exit();
                     }
                     Widget::ConfirmOk | Widget::ConfirmCancel | Widget::AboutClose => {}
                     // log panel buttons (Rufus IDD_LOG parity)
