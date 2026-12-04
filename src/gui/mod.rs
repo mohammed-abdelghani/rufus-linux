@@ -19,6 +19,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 use softbuffer::{Context, Surface};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -274,13 +275,28 @@ struct FontEntry {
     bytes: Arc<Vec<u8>>,
 }
 
+/// Fallback chain state: fonts already loaded plus candidate files not yet
+/// examined. FIX(fonts-lazy): up to 24 Noto/DejaVu fallbacks (CJK faces are
+/// ~19MB each, held twice — raw bytes plus parsed font) were read and parsed
+/// at startup even when every rendered script was covered by the primary
+/// font. Candidates now load on demand, one at a time, the first time a
+/// glyph is missing — a Latin- or Arabic-only session never pays for the
+/// CJK/Thai/Indic faces.
+struct FallbackFonts {
+    loaded: Vec<FontEntry>,
+    pending: Vec<std::path::PathBuf>,
+}
+
 #[derive(Clone)]
 struct Fonts {
     regular: FontEntry,
     bold: FontEntry,
     /// Extra fonts (Noto etc.) covering scripts the primary font lacks —
-    /// CJK, Thai, Devanagari… consulted per character/run at draw time.
-    fallbacks: Vec<FontEntry>,
+    /// CJK, Thai, Devanagari… consulted per character/run at draw time;
+    /// shared so the painter clone sees the same lazily-filled chain. Rc, not
+    /// Arc: the GUI is single-threaded, so clippy's arc_with_non_send_sync
+    /// rightly flags an Arc around a non-Sync RefCell.
+    fallbacks: Rc<RefCell<FallbackFonts>>,
 }
 
 /// System font locations for the primary UI font (DejaVu covers Latin, Greek,
@@ -320,17 +336,22 @@ fn load_fonts() -> Option<Fonts> {
             return Some(Fonts {
                 regular: fr,
                 bold: fb,
-                fallbacks: load_fallbacks(),
+                fallbacks: Rc::new(RefCell::new(FallbackFonts {
+                    loaded: Vec::new(),
+                    pending: fallback_paths(),
+                })),
             });
         }
     }
     None
 }
 
-/// Load up to 24 regular-weight Noto/DejaVu fonts as glyph fallbacks. Sorted
-/// file order keeps the chain deterministic across runs.
-fn load_fallbacks() -> Vec<FontEntry> {
-    let mut out: Vec<FontEntry> = Vec::new();
+/// Scan the fallback directories for candidate font files — the same filter
+/// the old eager loader used (regular-weight Noto/DejaVu only). Sorted file
+/// order keeps the chain deterministic across runs; capped at 24. Loading
+/// itself happens lazily in pick_font (FIX(fonts-lazy)).
+fn fallback_paths() -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
     for dir in FALLBACK_DIRS {
         let Ok(rd) = std::fs::read_dir(dir) else {
             continue;
@@ -354,17 +375,12 @@ fn load_fallbacks() -> Vec<FontEntry> {
             })
             .collect();
         paths.sort();
-        for p in paths {
-            if out.len() >= 24 {
-                return out;
-            }
-            if let Some(path) = p.to_str() {
-                if let Some(entry) = load_font_entry(path) {
-                    out.push(entry);
-                }
-            }
+        out.extend(paths);
+        if out.len() >= 24 {
+            break;
         }
     }
+    out.truncate(24);
     out
 }
 
@@ -2704,20 +2720,24 @@ impl<'a> Painter<'a> {
     }
 
     /// Font entry for a layout font index (0 = primary of the weight,
-    /// 1.. = fallback chain).
-    fn entry_at(&self, fi: usize, bold: bool) -> &FontEntry {
+    /// 1.. = fallback chain). Returned by value: fallback entries live in a
+    /// RefCell, and a clone is just two Arc increments (FIX(fonts-lazy)).
+    fn entry_at(&self, fi: usize, bold: bool) -> FontEntry {
         if fi == 0 {
             if bold {
-                &self.fonts.bold
+                self.fonts.bold.clone()
             } else {
-                &self.fonts.regular
+                self.fonts.regular.clone()
             }
         } else {
-            &self.fonts.fallbacks[fi - 1]
+            self.fonts.fallbacks.borrow().loaded[fi - 1].clone()
         }
     }
 
     /// First font (primary then fallbacks) that actually has a glyph for `c`.
+    /// FIX(fonts-lazy): loaded fallbacks are consulted first, then pending
+    /// candidates load one at a time until one covers the character — once
+    /// loaded, an entry stays in the chain for the rest of the session.
     fn pick_font(&self, c: char, bold: bool) -> usize {
         let primary = if bold {
             &self.fonts.bold.font
@@ -2727,9 +2747,21 @@ impl<'a> Painter<'a> {
         if primary.glyph_id(c) != ab_glyph::GlyphId(0) {
             return 0;
         }
-        for (i, f) in self.fonts.fallbacks.iter().enumerate() {
+        let mut fb = self.fonts.fallbacks.borrow_mut();
+        for (i, f) in fb.loaded.iter().enumerate() {
             if f.font.glyph_id(c) != ab_glyph::GlyphId(0) {
                 return i + 1;
+            }
+        }
+        while let Some(path) = fb.pending.first().cloned() {
+            fb.pending.remove(0);
+            let Some(entry) = load_font_entry(&path.to_string_lossy()) else {
+                continue;
+            };
+            let hit = entry.font.glyph_id(c) != ab_glyph::GlyphId(0);
+            fb.loaded.push(entry);
+            if hit {
+                return fb.loaded.len();
             }
         }
         0 // notdef tofu in the primary font
@@ -2766,7 +2798,8 @@ impl<'a> Painter<'a> {
             let mut prev_gid = ab_glyph::GlyphId(0);
             for c in s.chars() {
                 let fi = self.pick_font(c, bold);
-                let sf = self.entry_at(fi, bold).font.as_scaled(size);
+                let entry = self.entry_at(fi, bold);
+                let sf = entry.font.as_scaled(size);
                 let gid = sf.font().glyph_id(c);
                 if prev_fi == Some(fi) {
                     cx += sf.kern(prev_gid, gid);
@@ -2795,7 +2828,7 @@ impl<'a> Painter<'a> {
                 let chars: Vec<char> = run_text.chars().collect();
                 let mut best_fi = 0usize;
                 let mut best_cov = -1i32;
-                for fi in 0..=self.fonts.fallbacks.len() {
+                for fi in 0..=self.fonts.fallbacks.borrow().loaded.len() {
                     let f = &self.entry_at(fi, bold).font;
                     let cov = chars
                         .iter()
@@ -2842,7 +2875,8 @@ impl<'a> Painter<'a> {
         let glyphs = self.layout(s, size, bold);
         let baseline = y + self.fonts.regular.font.as_scaled(size).ascent();
         for g in &glyphs.0 {
-            let sf = self.entry_at(g.fi, bold).font.as_scaled(size);
+            let entry = self.entry_at(g.fi, bold);
+            let sf = entry.font.as_scaled(size);
             let glyph = ab_glyph::GlyphId(g.gid).with_scale_and_position(
                 ab_glyph::PxScale::from(size),
                 ab_glyph::point(x + g.x, baseline - g.y),
