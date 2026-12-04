@@ -2001,6 +2001,12 @@ impl ApplicationHandler for App {
                             if self.ui.settings_open {
                                 self.ui.settings_open = false;
                             }
+                            // FIX(esc-browser): the built-in file browser is
+                            // modal but Esc ignored it — close it like the
+                            // other dialogs
+                            if self.ui.browser.is_some() {
+                                self.ui.browser = None;
+                            }
                             self.ui.open_dd = None;
                         }
                         Key::Named(NamedKey::Enter) => {
@@ -2490,8 +2496,14 @@ impl App {
                     Widget::Combo(dd) => {
                         // toggle the dropdown open/closed; fixed-value combos
                         // (Image option, GB unit) never open, and the passes
-                        // combo stays closed while the bad blocks box is off
-                        if !matches!(dd, DD::ImageOption)
+                        // combo stays closed while the bad blocks box is off.
+                        // FIX(combo-lock): the combos are drawn greyed while a
+                        // write runs but still reacted to clicks, changing
+                        // device/scheme/filesystem state under an in-flight
+                        // operation — block them (the language combo stays
+                        // live, matching its always-enabled drawing).
+                        if (!self.ui.running || *dd == DD::Lang)
+                            && !matches!(dd, DD::ImageOption)
                             && !(*dd == DD::Passes && !self.ui.badblocks)
                         {
                             self.ui.dd_scroll = 0;

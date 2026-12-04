@@ -230,12 +230,20 @@ impl App {
             if r.contains(mx, my) {
                 match w {
                     Widget::Combo(dd) => {
-                        self.ui.open_dd = if self.ui.open_dd == Some(*dd) {
-                            None
-                        } else {
-                            Some(*dd)
-                        };
-                        self.ui.dd_scroll = 0;
+                        // FIX(dl-lock): the combos are drawn greyed while a
+                        // download runs but still opened — changing the
+                        // release/edition mid-download orphaned the running
+                        // job (progress reset, possibly a concurrent second
+                        // download). Block them while busy, matching the
+                        // disabled drawing.
+                        if !self.ui.dl.busy() {
+                            self.ui.open_dd = if self.ui.open_dd == Some(*dd) {
+                                None
+                            } else {
+                                Some(*dd)
+                            };
+                            self.ui.dd_scroll = 0;
+                        }
                     }
                     Widget::DlDownload => self.dl_start(),
                     Widget::DlCancel => {
