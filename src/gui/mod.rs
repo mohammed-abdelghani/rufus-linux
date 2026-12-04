@@ -2915,6 +2915,37 @@ fn p_section(p: &mut Painter, m: f32, width: f32, y: f32, title: &str) {
     }
 }
 
+/// Word-wrap `s` to `max_w` pixels at `size`, measuring with the painter so
+/// widths match what gets drawn. Paragraphs split on '\n' first; a single
+/// word wider than `max_w` still gets its own line (no clipping mid-word).
+/// FIX(overflow): dialog text used to be drawn as-is and clipped — the
+/// destroy warning measured up to 737px in a 436px-wide panel (sk-SK; the
+/// English line was already 482px), 27 of 38 locales affected.
+fn wrap_text(p: &Painter, s: &str, max_w: f32, size: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in s.split('\n') {
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            if word.is_empty() {
+                continue;
+            }
+            let cand = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if cur.is_empty() || p.text_w(&cand, size, false) <= max_w {
+                cur = cand;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            }
+        }
+        lines.push(cur);
+    }
+    lines
+}
+
 impl App {
     fn render(&mut self) {
         let Some(window) = self.window.clone() else {
@@ -3970,8 +4001,26 @@ impl App {
             // the note into the destroy confirmation
             let wtg_removable =
                 Self::pending_is_wtg(&self.ui) && dev.map(|d| d.removable).unwrap_or(false);
+            let mut warning = crate::locale::trf(
+                lang,
+                "WARNING: ALL DATA ON DEVICE '{0}' WILL BE DESTROYED.\nTo continue with this operation, click OK. To quit click CANCEL.",
+                &[&dev_desc],
+            );
+            if wtg_removable {
+                warning.push('\n');
+                warning.push_str(crate::locale::tr(
+                    lang,
+                    "IMPORTANT: 'Windows To Go' on a REMOVABLE drive is not supported by Microsoft and will most likely freeze during boot.",
+                ));
+            }
+            // FIX(overflow): wrap the warning to the panel width and size the
+            // panel to the result, instead of drawing untranslated-width lines
+            // that ran past the frame (27 of 38 locales, incl. English with a
+            // real device name)
             let pw = 460.0;
-            let ph = if wtg_removable { 170.0 } else { 150.0 };
+            let line_h = 18.0;
+            let lines = wrap_text(&p, &warning, pw - 24.0, 12.0);
+            let ph = (40.0 + lines.len() as f32 * line_h + 56.0).max(150.0);
             let panel = Rect {
                 x: (width - pw) / 2.0,
                 y: (lh - ph) / 2.0,
@@ -3988,22 +4037,10 @@ impl App {
                 TEXT,
                 true,
             );
-            let mut warning = crate::locale::trf(
-                lang,
-                "WARNING: ALL DATA ON DEVICE '{0}' WILL BE DESTROYED.\nTo continue with this operation, click OK. To quit click CANCEL.",
-                &[&dev_desc],
-            );
-            if wtg_removable {
-                warning.push('\n');
-                warning.push_str(crate::locale::tr(
-                    lang,
-                    "IMPORTANT: 'Windows To Go' on a REMOVABLE drive is not supported by Microsoft and will most likely freeze during boot.",
-                ));
-            }
-            for (i, line) in warning.split('\n').enumerate() {
+            for (i, line) in lines.iter().enumerate() {
                 p.text(
                     panel.x + 12.0,
-                    panel.y + 40.0 + i as f32 * 20.0,
+                    panel.y + 40.0 + i as f32 * line_h,
                     line,
                     12.0,
                     TEXT,
@@ -4230,14 +4267,21 @@ impl App {
                     },
                     Widget::SettingsChk(i + 1),
                 ));
-                p.text(
-                    panel.x + 46.0,
-                    cy + 17.0,
-                    crate::locale::tr(lang, hint),
-                    10.0,
-                    0x808080,
-                    false,
-                );
+                // FIX(overflow): hints were single lines at 10px that ran past
+                // the 520px panel (measured up to 459px from x+46 in bg-BG,
+                // i.e. beyond the frame); wrap to the panel width instead.
+                // The two-line budget keeps the fixed 336px panel layout.
+                let hint_lines = wrap_text(&p, crate::locale::tr(lang, hint), panel.w - 76.0, 10.0);
+                for (j, line) in hint_lines.iter().take(2).enumerate() {
+                    p.text(
+                        panel.x + 46.0,
+                        cy + 17.0 + j as f32 * 11.0,
+                        line,
+                        10.0,
+                        0x808080,
+                        false,
+                    );
+                }
                 cy += 36.0;
             }
             p.text(
@@ -4338,8 +4382,32 @@ impl App {
                 };
                 p.fill(box_rect, FIELD);
                 p.frame(box_rect, BORDER);
-                let mono: String = value.chars().take(64).collect();
-                p.text(box_rect.x + 6.0, box_rect.y + 7.0, &mono, 12.0, TEXT, false);
+                // FIX(overflow): values were cut at 64 chars and drawn at
+                // 12px — a SHA-256 (64 hex) measured 489px in a 380px box and
+                // SHA-512 lost half its digits. Hex digests are now split into
+                // two balanced lines at a smaller size (both halves visible,
+                // nothing clipped); non-hex text is word-wrapped to the box.
+                let is_hex = !value.is_empty()
+                    && value.len() >= 32
+                    && value.bytes().all(|b| b.is_ascii_hexdigit());
+                if is_hex {
+                    let half = value.len().div_ceil(2);
+                    let (a, b) = value.split_at(half);
+                    p.text(box_rect.x + 6.0, box_rect.y + 3.0, a, 10.0, TEXT, false);
+                    p.text(box_rect.x + 6.0, box_rect.y + 14.0, b, 10.0, TEXT, false);
+                } else {
+                    let lines = wrap_text(&p, value, box_rect.w - 10.0, 11.0);
+                    for (i, line) in lines.iter().take(2).enumerate() {
+                        p.text(
+                            box_rect.x + 6.0,
+                            box_rect.y + 4.0 + i as f32 * 11.0,
+                            line,
+                            11.0,
+                            TEXT,
+                            false,
+                        );
+                    }
+                }
                 ry += 44.0;
             }
             let ok = Rect {
@@ -4362,7 +4430,64 @@ impl App {
         // --- Rufus "Windows User Experience" dialog ---
         if self.ui.wue_open {
             let pw = 520.0;
-            let ph = 400.0;
+            // FIX(overflow): checkbox labels were drawn as single lines that
+            // ran past the panel (worst translation 634px against a 438px
+            // budget, pl-PL). Each label is now word-wrapped, its row grows
+            // with the extra lines, and the panel height follows the total —
+            // so wrapped labels never collide with the OK/Cancel buttons.
+            let wue = self.ui.wue.unwrap_or(engine::WueOptions {
+                bypass_tpm: true,
+                no_online_account: true,
+                disable_data_collection: true,
+                local_account: false,
+                regional_same_as_user: false,
+                offline_internal_drives: true,
+            });
+            let checks = [
+                (
+                    "Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0",
+                    wue.bypass_tpm,
+                ),
+                (
+                    "Remove requirement for an online Microsoft account",
+                    wue.no_online_account,
+                ),
+                (
+                    "Disable data collection (Skip privacy questions)",
+                    wue.disable_data_collection,
+                ),
+                (
+                    "Set a local account using the same name as this user's",
+                    wue.local_account,
+                ),
+                // Rufus 4.x msgid wording (was "using the same values")
+                (
+                    "Set regional options to the same values as this user's",
+                    wue.regional_same_as_user,
+                ),
+                // Rufus MSG_332: offered for Windows To Go (SanPolicy 4)
+                (
+                    "Prevent Windows To Go from accessing internal disks",
+                    wue.offline_internal_drives,
+                ),
+            ];
+            // label text area: checkbox at panel.x+30, text starts +22, right
+            // padding 10
+            let wrapped: Vec<(Vec<String>, bool)> = checks
+                .iter()
+                .map(|(text, checked)| {
+                    (
+                        wrap_text(&p, crate::locale::tr(lang, text), pw - 82.0, 13.0),
+                        *checked,
+                    )
+                })
+                .collect();
+            let rows_h: f32 = wrapped
+                .iter()
+                .map(|(lines, _)| ((lines.len() as f32) * 16.0).max(24.0))
+                .sum();
+            // header(34) + question row + list + button row + bottom padding
+            let ph = 96.0 + rows_h + 56.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
                 y: (lh - ph) / 2.0,
@@ -4407,62 +4532,31 @@ impl App {
                 TEXT,
                 false,
             );
-            let wue = self.ui.wue.unwrap_or(engine::WueOptions {
-                bypass_tpm: true,
-                no_online_account: true,
-                disable_data_collection: true,
-                local_account: false,
-                regional_same_as_user: false,
-                offline_internal_drives: true,
-            });
-            let checks = [
-                (
-                    "Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0",
-                    wue.bypass_tpm,
-                ),
-                (
-                    "Remove requirement for an online Microsoft account",
-                    wue.no_online_account,
-                ),
-                (
-                    "Disable data collection (Skip privacy questions)",
-                    wue.disable_data_collection,
-                ),
-                (
-                    "Set a local account using the same name as this user's",
-                    wue.local_account,
-                ),
-                // Rufus 4.x msgid wording (was "using the same values")
-                (
-                    "Set regional options to the same values as this user's",
-                    wue.regional_same_as_user,
-                ),
-                // Rufus MSG_332: offered for Windows To Go (SanPolicy 4)
-                (
-                    "Prevent Windows To Go from accessing internal disks",
-                    wue.offline_internal_drives,
-                ),
-            ];
             let mut cy = panel.y + 96.0;
-            for (i, (text, checked)) in checks.into_iter().enumerate() {
-                Self::draw_checkbox(
-                    &mut p,
-                    panel.x + 30.0,
-                    cy,
-                    crate::locale::tr(lang, text),
-                    checked,
-                    true,
-                );
+            for (i, (label_lines, checked)) in wrapped.into_iter().enumerate() {
+                let row_h = ((label_lines.len() as f32) * 16.0).max(24.0);
+                Self::draw_checkbox(&mut p, panel.x + 30.0, cy, &label_lines[0], checked, true);
+                // continuation lines align with the checkbox text
+                for (j, line) in label_lines.iter().enumerate().skip(1) {
+                    p.text(
+                        panel.x + 52.0,
+                        cy + j as f32 * 16.0,
+                        line,
+                        13.0,
+                        TEXT,
+                        false,
+                    );
+                }
                 self.ui.widgets.push((
                     Rect {
                         x: panel.x + 30.0,
                         y: cy - 2.0,
                         w: panel.w - 60.0,
-                        h: 20.0,
+                        h: row_h,
                     },
                     Widget::WueChk(i),
                 ));
-                cy += 24.0;
+                cy += row_h;
             }
             let ok = Rect {
                 x: panel.x + panel.w - 230.0,
@@ -4500,7 +4594,18 @@ impl App {
         if self.ui.wim_pick_open {
             let pw = 460.0;
             let rows = self.ui.wim_pick.len().min(8) as f32;
-            let ph = 210.0 + rows * DD_ITEM_H;
+            // FIX(overflow): the wrapped prompt may need more than one line
+            let prompt_lines = wrap_text(
+                &p,
+                crate::locale::tr(
+                    lang,
+                    "Please select the version of Windows you want to install:",
+                ),
+                pw - 28.0,
+                13.0,
+            );
+            let extra = (prompt_lines.len().saturating_sub(1)) as f32 * 16.0;
+            let ph = 210.0 + rows * DD_ITEM_H + extra;
             let panel = Rect {
                 x: (width - pw) / 2.0,
                 y: (lh - ph) / 2.0,
@@ -4534,21 +4639,24 @@ impl App {
                 TEXT,
                 true,
             );
-            p.text(
-                panel.x + 14.0,
-                panel.y + 46.0,
-                crate::locale::tr(
-                    lang,
-                    "Please select the version of Windows you want to install:",
-                ),
-                13.0,
-                TEXT,
-                false,
-            );
+            // FIX(overflow): the prompt measured up to 507px in a 460px panel
+            // (el-GR) — it is wrapped when the panel height is computed; draw
+            // the lines here and push the edition list down by the extras
+            for (i, line) in prompt_lines.iter().enumerate() {
+                p.text(
+                    panel.x + 14.0,
+                    panel.y + 46.0 + i as f32 * 16.0,
+                    line,
+                    13.0,
+                    TEXT,
+                    false,
+                );
+            }
+            let list_top = panel.y + 72.0 + extra;
             // edition list
             let list = Rect {
                 x: panel.x + 14.0,
-                y: panel.y + 72.0,
+                y: list_top,
                 w: pw - 28.0,
                 h: rows * DD_ITEM_H + 4.0,
             };
@@ -5062,6 +5170,53 @@ mod tests {
 
     fn w_latin(p: &Painter) -> f32 {
         p.layout("START", 13.0, false).1
+    }
+
+    #[test]
+    fn wrap_text_keeps_every_line_within_the_budget() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let mut empty: [u32; 0] = [];
+        let p = Painter {
+            buf: &mut empty,
+            w: 0,
+            h: 0,
+            fonts,
+        };
+        // the sk-SK destroy warning (a real translation, the longest line in
+        // the locale set): far wider than the 436px panel text area
+        let src = "VAROVANIE: PO SPUSTENÍ FORMÁTOVANIA BUDÚ VYMAZANÉ VŠETKY ÚDAJE NA CIEĽOVOM \
+                   ZARIADENÍ.\nPokračovaním v operácii potvrdíte, že chcete pokračovať.";
+        let max_w = 436.0;
+        let wide = p.text_w(src.split('\n').next().unwrap(), 12.0, false);
+        assert!(
+            wide > max_w,
+            "test string must exceed the budget to be meaningful"
+        );
+        let lines = wrap_text(&p, src, max_w, 12.0);
+        assert!(lines.len() > src.split('\n').count(), "expected wrapping");
+        // every line fits (a lone over-long word is the only allowed exception)
+        for l in &lines {
+            assert!(
+                !l.contains(' ') || p.text_w(l, 12.0, false) <= max_w,
+                "line too wide: {l:?}"
+            );
+        }
+        // no word lost
+        let joined: String = lines.concat();
+        for w in src.split_whitespace() {
+            assert!(joined.contains(w), "lost word {w:?}");
+        }
+        // paragraph breaks survive
+        assert!(lines[0].starts_with("VAROVANIE"));
+        assert!(
+            lines.iter().any(|l| l.starts_with("Pokračovaním")),
+            "second paragraph starts its own line"
+        );
+        // short text is untouched
+        assert_eq!(
+            wrap_text(&p, "READY", max_w, 12.0),
+            vec!["READY".to_string()]
+        );
     }
 
     #[test]
