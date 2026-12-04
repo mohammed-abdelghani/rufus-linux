@@ -17,6 +17,8 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha512};
 use softbuffer::{Context, Surface};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -391,6 +393,15 @@ struct LayoutGlyph {
     fi: usize,
 }
 
+/// FIX(perf-glyph-cache): memoized text layout, shared between the app and
+/// the painter. Every redraw used to re-run font fallback, kerning and — for
+/// Arabic/Hebrew/Indic/Thai — full rustybuzz shaping with bidi reordering
+/// (including re-parsing the OpenType face) for every visible string, every
+/// frame. Layout is a pure function of (size, bold, text), so results are
+/// cached across frames and shared via Arc. Bounded: log lines and device
+/// names are dynamic, so the cache clears itself at the cap.
+type LayoutCache = RefCell<HashMap<(u32, bool, Box<str>), Arc<(Vec<LayoutGlyph>, f32)>>>;
+
 // ---------- image hashes (Rufus check-icon dialog) ----------
 #[derive(Clone)]
 struct HashInfo {
@@ -737,6 +748,8 @@ struct App {
     /// FIX(hidpi): logical-size frame the dialog paints into before being
     /// upscaled to the physical softbuffer surface (identity copy at 1x)
     frame: Vec<u32>,
+    /// FIX(perf-glyph-cache): memoized text layout shared with the painter
+    layout_cache: LayoutCache,
 }
 
 enum WorkerMsg {
@@ -880,6 +893,7 @@ impl App {
             hash_rx: None,
             exit_pending: false,
             frame: Vec::new(),
+            layout_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -2667,6 +2681,9 @@ struct Painter<'a> {
     /// owned fonts (cheap Arc clones) so dialog modules can borrow the app
     /// and the painter independently
     fonts: Fonts,
+    /// FIX(perf-glyph-cache): shared memoization of text layout (see
+    /// LayoutCache)
+    cache: &'a LayoutCache,
 }
 
 impl<'a> Painter<'a> {
@@ -2675,10 +2692,14 @@ impl<'a> Painter<'a> {
         let y0 = r.y.max(0.0) as usize;
         let x1 = ((r.x + r.w) as usize).min(self.w);
         let y1 = ((r.y + r.h) as usize).min(self.h);
+        // FIX(perf-fill): memset each row instead of a per-pixel loop, and
+        // bail out on fully-clipped rects (the old empty-range loop tolerated
+        // off-screen rects; a slice range would panic on x0 > x1)
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         for y in y0..y1 {
-            for x in x0..x1 {
-                self.buf[y * self.w + x] = c;
-            }
+            self.buf[y * self.w + x0..y * self.w + x1].fill(c);
         }
     }
 
@@ -2714,11 +2735,29 @@ impl<'a> Painter<'a> {
         0 // notdef tofu in the primary font
     }
 
-    /// Lay out `s` at pixel scale: per-character advance with font fallback
-    /// for simple scripts, rustybuzz shaping + unicode-bidi run reordering
-    /// for Arabic/Hebrew/Indic/Thai scripts. Used by both text() and text_w()
-    /// so widths and drawn text always agree.
-    fn layout(&self, s: &str, size: f32, bold: bool) -> (Vec<LayoutGlyph>, f32) {
+    /// Lay out `s` at pixel scale, memoized: font fallback, kerning and (for
+    /// Arabic/Hebrew/Indic/Thai) rustybuzz shaping + bidi reordering run once
+    /// per (size, bold, text) combination, then every frame reuses the result
+    /// (FIX(perf-glyph-cache)). Used by both text() and text_w() so widths and
+    /// drawn text always agree.
+    fn layout(&self, s: &str, size: f32, bold: bool) -> Arc<(Vec<LayoutGlyph>, f32)> {
+        let key = (size.to_bits(), bold, Box::from(s));
+        if let Some(hit) = self.cache.borrow().get(&key) {
+            return Arc::clone(hit);
+        }
+        let computed = Arc::new(self.layout_uncached(s, size, bold));
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= 8192 {
+            // dynamic strings (log lines, device names) grow the cache over a
+            // long session — drop it wholesale rather than track LRU state
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&computed));
+        computed
+    }
+
+    /// Uncached layout computation (the original layout() body).
+    fn layout_uncached(&self, s: &str, size: f32, bold: bool) -> (Vec<LayoutGlyph>, f32) {
         let mut out = Vec::new();
         let mut cx = 0.0f32;
         if !s.chars().any(needs_shaping) {
@@ -2800,9 +2839,9 @@ impl<'a> Painter<'a> {
     }
 
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32, bold: bool) {
-        let (glyphs, _) = self.layout(s, size, bold);
+        let glyphs = self.layout(s, size, bold);
         let baseline = y + self.fonts.regular.font.as_scaled(size).ascent();
-        for g in glyphs {
+        for g in &glyphs.0 {
             let sf = self.entry_at(g.fi, bold).font.as_scaled(size);
             let glyph = ab_glyph::GlyphId(g.gid).with_scale_and_position(
                 ab_glyph::PxScale::from(size),
@@ -3015,6 +3054,7 @@ impl App {
             w: lw as usize,
             h: lh as usize,
             fonts: fonts.clone(),
+            cache: &self.layout_cache,
         };
         self.ui.widgets.clear();
         self.ui.dd_rect = None;
@@ -5146,23 +5186,25 @@ mod tests {
     fn text_layout_handles_latin_shaped_and_fallback_scripts() {
         let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
         let mut empty: [u32; 0] = [];
+        let cache = RefCell::new(HashMap::new());
         let p = Painter {
             buf: &mut empty,
             w: 0,
             h: 0,
             fonts,
+            cache: &cache,
         };
         // plain Latin: one glyph per char, positive advance
-        let (glyphs, w) = p.layout("START", 13.0, false);
+        let (glyphs, w) = &*p.layout("START", 13.0, false);
         assert_eq!(glyphs.len(), 5);
-        assert!(w > 0.0);
+        assert!(w > &0.0);
         // Arabic goes through shaping + bidi; glyphs keep a positive advance
-        let (glyphs, w) = p.layout("\u{62a}\u{630}\u{628}\u{64a}\u{631}", 13.0, false);
+        let (glyphs, w) = &*p.layout("\u{62a}\u{630}\u{628}\u{64a}\u{631}", 13.0, false);
         assert!(!glyphs.is_empty());
-        assert!(w > 0.0);
+        assert!(w > &0.0);
         // CJK chars pick a fallback font entry (or render as notdef in the
         // primary font when no fallback is installed — entries still layout)
-        let (glyphs, _w) = p.layout("\u{4e2d}\u{6587}", 13.0, false);
+        let (glyphs, _w) = &*p.layout("\u{4e2d}\u{6587}", 13.0, false);
         assert_eq!(glyphs.len(), 2);
         // text_w agrees with layout (same code path)
         assert_eq!(p.text_w("START", 13.0, false), w_latin(&p));
@@ -5176,11 +5218,13 @@ mod tests {
     fn wrap_text_keeps_every_line_within_the_budget() {
         let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
         let mut empty: [u32; 0] = [];
+        let cache = RefCell::new(HashMap::new());
         let p = Painter {
             buf: &mut empty,
             w: 0,
             h: 0,
             fonts,
+            cache: &cache,
         };
         // the sk-SK destroy warning (a real translation, the longest line in
         // the locale set): far wider than the 436px panel text area
