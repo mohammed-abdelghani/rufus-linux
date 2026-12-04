@@ -734,6 +734,9 @@ struct App {
     /// FIX(exit): set when CLOSE/the window X was pressed while a write runs;
     /// the app exits as soon as the worker confirms the cancellation
     exit_pending: bool,
+    /// FIX(hidpi): logical-size frame the dialog paints into before being
+    /// upscaled to the physical softbuffer surface (identity copy at 1x)
+    frame: Vec<u32>,
 }
 
 enum WorkerMsg {
@@ -876,6 +879,7 @@ impl App {
             work_tx: tx,
             hash_rx: None,
             exit_pending: false,
+            frame: Vec::new(),
         }
     }
 
@@ -2905,6 +2909,21 @@ impl App {
             return;
         };
         let size = window.inner_size();
+        // FIX(hidpi): the dialog is laid out in logical pixels (mouse input is
+        // divided by scale_factor in CursorMoved; layout constants assume the
+        // 640-logical-wide window) but the softbuffer surface is physical —
+        // on scale != 1 displays widgets and clicks desynced and text rendered
+        // at half size. Paint into a logical-size frame buffer and upscale to
+        // the physical surface buffer; at scale 1 the copy is an identity
+        // blit. (A future improvement could rasterize fonts at physical size
+        // for sharper HiDPI output — geometry stays logical either way.)
+        let ui_scale = window.scale_factor().max(1.0) as f32;
+        let lw = (size.width as f32 / ui_scale).round().max(1.0);
+        let lh = (size.height as f32 / ui_scale).round().max(1.0);
+        if self.frame.len() != (lw * lh) as usize {
+            self.frame.resize((lw * lh) as usize, BG);
+        }
+        self.frame.fill(BG);
         // snapshot dropdown/slider data before the painter borrows self
         let dd_state = self
             .ui
@@ -2943,18 +2962,15 @@ impl App {
             }
         };
         let bw = buffer.width().get() as usize;
-        let pixels = buffer.as_mut();
-        for p in pixels.iter_mut() {
-            *p = BG;
-        }
 
         let Some(fonts) = self.ui.fonts.as_ref() else {
             return;
         };
+        let frame = &mut self.frame;
         let mut p = Painter {
-            buf: pixels,
-            w: bw,
-            h: size.height as usize,
+            buf: frame,
+            w: lw as usize,
+            h: lh as usize,
             fonts: fonts.clone(),
         };
         self.ui.widgets.clear();
@@ -2962,7 +2978,7 @@ impl App {
         self.ui.slider_rect = None;
 
         let m = 16.0;
-        let width = size.width as f32;
+        let width = lw;
         let full_w = width - 2.0 * m;
         let half = full_w / 2.0 - 8.0;
         let running = self.ui.running;
@@ -3946,7 +3962,7 @@ impl App {
             let ph = if wtg_removable { 170.0 } else { 150.0 };
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4020,7 +4036,7 @@ impl App {
             let ph = 140.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4081,7 +4097,7 @@ impl App {
             let ph = 336.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4243,7 +4259,7 @@ impl App {
             let ph = 330.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4337,7 +4353,7 @@ impl App {
             let ph = 400.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4475,7 +4491,7 @@ impl App {
             let ph = 210.0 + rows * DD_ITEM_H;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4584,7 +4600,7 @@ impl App {
             let ph = 440.0;
             let panel = Rect {
                 x: (width - pw) / 2.0,
-                y: (size.height as f32 - ph) / 2.0,
+                y: (lh - ph) / 2.0,
                 w: pw,
                 h: ph,
             };
@@ -4690,8 +4706,7 @@ impl App {
         }
 
         // --- Rufus "⬇ DOWNLOAD" dialog (official Windows/Linux ISOs) ---
-        let dl_rects =
-            download::render_dl(&mut self.ui, &mut p, self.mouse, width, size.height as f32);
+        let dl_rects = download::render_dl(&mut self.ui, &mut p, self.mouse, width, lh);
         for (dd, r) in dl_rects {
             dd_rects.insert(dd, r);
         }
@@ -4742,6 +4757,25 @@ impl App {
             }
         }
 
+        drop(p);
+        // FIX(hidpi): upscale the logical frame into the physical surface
+        // buffer (identity copy at scale 1)
+        let pixels = buffer.as_mut();
+        let phys_h = size.height as usize;
+        if ui_scale == 1.0 && bw == lw as usize && phys_h == lh as usize {
+            pixels.copy_from_slice(&self.frame);
+        } else {
+            let fw = lw as usize;
+            for py in 0..phys_h {
+                let sy = ((py as f32 / ui_scale) as usize).min(lh as usize - 1);
+                let srow = &self.frame[sy * fw..sy * fw + fw];
+                let drow = &mut pixels[py * bw..py * bw + bw];
+                for (px, d) in drow.iter_mut().enumerate() {
+                    let sx = ((px as f32 / ui_scale) as usize).min(fw - 1);
+                    *d = srow[sx];
+                }
+            }
+        }
         buffer.present().ok();
     }
 
