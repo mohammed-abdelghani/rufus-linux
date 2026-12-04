@@ -593,9 +593,10 @@ struct Ui {
     awaiting_wim_pick: bool,
     wim_rx: Option<Receiver<Option<Vec<engine::WimImage>>>>,
     // file dialog channel
-    dlg_rx: Option<Receiver<Option<String>>>,
-    /// result of the "Save log" dialog+write: Ok(path) or Err(reason)
-    log_save_rx: Option<Receiver<Result<String, String>>>,
+    dlg_rx: Option<Receiver<FileDialogResult>>,
+    /// result of the "Save log" dialog+write: Ok(path) or Err(reason);
+    /// None = the user cancelled the dialog (silent, like Rufus)
+    log_save_rx: Option<Receiver<Option<Result<String, String>>>>,
     // Rufus "⬇ DOWNLOAD" dialog: official Windows/Linux ISO downloads
     dl: download::DlDialog,
     dl_rx: Option<Receiver<download::DlMsg>>,
@@ -738,6 +739,16 @@ struct App {
 enum WorkerMsg {
     Progress(Progress),
     Done(Result<String>),
+}
+
+/// Result of the async system file-picker thread. FIX(picker): the old
+/// `Option<String>` protocol used the same `None` for "the user cancelled"
+/// and "no picker is installed", so cancelling zenity/kdialog/yad popped up
+/// the built-in browser as a surprise second dialog.
+enum FileDialogResult {
+    Picked(String),
+    Cancelled,
+    NoPicker,
 }
 
 impl App {
@@ -1706,7 +1717,11 @@ impl App {
         let (tx, rx) = channel();
         self.ui.dlg_rx = Some(rx);
         std::thread::spawn(move || {
-            // desktop file pickers, in order of preference
+            // desktop file pickers, in order of preference. FIX(picker): a
+            // picker that spawns but exits non-zero means the user cancelled
+            // — stop there instead of falling through to the next picker and
+            // eventually the built-in browser; only a picker that cannot be
+            // spawned at all moves the search to the next candidate.
             let candidates: [(&str, &[&str]); 3] = [
                 ("zenity", &["--file-selection", "--title=Select image file"]),
                 ("kdialog", &["--getopenfilename", ".", "*.iso *.img *.gz"]),
@@ -1714,17 +1729,22 @@ impl App {
             ];
             for (prog, args) in candidates {
                 let out = std::process::Command::new(prog).args(args).output();
-                if let Ok(o) = out {
-                    if o.status.success() {
+                match out {
+                    Ok(o) => {
                         let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                        if !text.is_empty() {
-                            let _ = tx.send(Some(text));
-                            return;
+                        if o.status.success() && !text.is_empty() {
+                            let _ = tx.send(FileDialogResult::Picked(text));
+                        } else {
+                            // cancel (exit != 0), or OK with no path
+                            let _ = tx.send(FileDialogResult::Cancelled);
                         }
+                        return;
                     }
+                    // picker not installed — try the next one
+                    Err(_) => continue,
                 }
             }
-            let _ = tx.send(None);
+            let _ = tx.send(FileDialogResult::NoPicker);
         });
     }
 
@@ -1768,31 +1788,50 @@ impl App {
                     vec!["--file", "--save", "--title=Save log file", &yad_name],
                 ),
             ];
-            let Some(path) = candidates.iter().find_map(|(prog, args)| {
-                let out = std::process::Command::new(prog).args(args).output().ok()?;
-                if !out.status.success() {
-                    return None;
+            // FIX(logsave): a user cancel used to fall through to the next
+            // picker and end as "ERROR: no system file picker found" — the
+            // cancel is now silent (None), and only a genuinely missing
+            // picker reports the error.
+            let mut have_picker = false;
+            let mut cancelled = false;
+            let mut picked: Option<String> = None;
+            for (prog, args) in &candidates {
+                let Ok(o) = std::process::Command::new(prog).args(args).output() else {
+                    continue; // picker not installed — try the next one
+                };
+                have_picker = true;
+                if !o.status.success() {
+                    cancelled = true; // the user backed out of this picker
+                    break;
                 }
-                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if text.is_empty() {
-                    None
+                let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !text.is_empty() {
+                    picked = Some(text);
+                    break;
+                }
+                cancelled = true; // success with no path — treat as a cancel
+                break;
+            }
+            let Some(path) = picked else {
+                if cancelled {
+                    let _ = tx.send(None); // silent — the user backed out
+                } else if !have_picker {
+                    let _ = tx.send(Some(Err(crate::locale::tr(
+                        l,
+                        "no system file picker found — log not saved",
+                    )
+                    .to_string())));
                 } else {
-                    Some(text)
+                    let _ = tx.send(Some(Err("log save dialog returned no path".into())));
                 }
-            }) else {
-                let _ = tx.send(Err(crate::locale::tr(
-                    l,
-                    "no system file picker found — log not saved",
-                )
-                .to_string()));
                 return;
             };
             match crate::config::write_log_at(std::path::Path::new(&path), &lines, false) {
                 Ok(()) => {
-                    let _ = tx.send(Ok(path));
+                    let _ = tx.send(Some(Ok(path)));
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(format!("could not save log to {path}: {e}")));
+                    let _ = tx.send(Some(Err(format!("could not save log to {path}: {e}"))));
                 }
             }
         });
@@ -2126,24 +2165,33 @@ impl App {
         // file dialog result
         if let Some(rx) = &self.ui.dlg_rx {
             if let Ok(v) = rx.try_recv() {
-                if let Some(p) = v {
-                    // keep a recent list for the SELECT split-button dropdown
-                    self.ui.recent.retain(|x| x != &p);
-                    self.ui.recent.insert(0, p.clone());
-                    self.ui.recent.truncate(5);
-                    self.ui.image_path = p;
-                    self.mark_image_dirty();
-                } else {
-                    // no system file picker (zenity/kdialog/yad) — open the
-                    // built-in browser instead of failing silently
-                    if self.ui.browser.is_none() {
-                        self.ui.browser = Some(FileBrowser::new());
-                        self.push_log(crate::locale::tr(
-                            l,
-                            "no system file picker found — opening the built-in browser",
-                        ));
+                match v {
+                    FileDialogResult::Picked(p) => {
+                        // keep a recent list for the SELECT split-button dropdown
+                        self.ui.recent.retain(|x| x != &p);
+                        self.ui.recent.insert(0, p.clone());
+                        self.ui.recent.truncate(5);
+                        self.ui.image_path = p;
+                        self.mark_image_dirty();
                     }
-                    self.ui_dirty = true;
+                    FileDialogResult::NoPicker => {
+                        // no system file picker (zenity/kdialog/yad) — open the
+                        // built-in browser instead of failing silently
+                        // FIX(picker): reached only when no picker exists at
+                        // all; a user cancel no longer opens the browser
+                        if self.ui.browser.is_none() {
+                            self.ui.browser = Some(FileBrowser::new());
+                            self.push_log(crate::locale::tr(
+                                l,
+                                "no system file picker found — opening the built-in browser",
+                            ));
+                        }
+                        self.ui_dirty = true;
+                    }
+                    FileDialogResult::Cancelled => {
+                        // the user backed out — close the dialog quietly
+                        self.ui_dirty = true;
+                    }
                 }
                 self.ui.dlg_rx = None;
             }
@@ -2152,9 +2200,12 @@ impl App {
         // into the log itself
         if let Some(rx) = &self.ui.log_save_rx {
             if let Ok(v) = rx.try_recv() {
+                // FIX(logsave): None = the user cancelled the dialog — stay
+                // silent instead of logging a bogus picker error
                 match v {
-                    Ok(p) => self.push_log(crate::locale::trf(l, "log saved to {0}", &[&p])),
-                    Err(e) => self.push_log(format!("ERROR: {e}")),
+                    Some(Ok(p)) => self.push_log(crate::locale::trf(l, "log saved to {0}", &[&p])),
+                    Some(Err(e)) => self.push_log(format!("ERROR: {e}")),
+                    None => {}
                 }
                 self.ui.log_save_rx = None;
                 self.ui_dirty = true;
