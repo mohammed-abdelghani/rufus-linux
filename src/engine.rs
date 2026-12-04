@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::bcd::{self, BcdDevice};
@@ -620,6 +620,34 @@ fn fill_pattern(buffer: &mut [u8], pattern: u32) {
         *b = bpattern[idx];
         idx = if idx == 0 { nb } else { idx - 1 };
     }
+}
+
+/// Parse the latest progress percentage out of a wimlib output slice
+/// ("[ 42.7%]", "42.7%", "Progress: 42%" — whatever number sits directly
+/// before a '%'). Returns percent x 10 clamped to 0..=1000, or None.
+/// FIX(wtg-deadlock): companion of the apply_wim pipe-draining fix — wimlib's
+/// stdout is the only progress source we have while it applies the image.
+fn scan_progress_percent(buf: &[u8]) -> Option<u32> {
+    let mut best = None;
+    for i in 0..buf.len() {
+        if buf[i] != b'%' {
+            continue;
+        }
+        let mut j = i;
+        while j > 0 && (buf[j - 1].is_ascii_digit() || buf[j - 1] == b'.') {
+            j -= 1;
+        }
+        if j == i {
+            continue;
+        }
+        if let Ok(txt) = std::str::from_utf8(&buf[j..i]) {
+            if let Ok(v) = txt.parse::<f32>() {
+                let v = ((v * 10.0).round() as i32).clamp(0, 1000);
+                best = Some(v as u32);
+            }
+        }
+    }
+    best
 }
 
 /// bb_output(): add a block to the sorted, unique bad blocks list;
@@ -2043,10 +2071,12 @@ impl Engine {
         let tool = find_tool("wimlib-imagex").ok_or_else(|| {
             anyhow::anyhow!("wimlib-imagex not found — install the wimtools package")
         })?;
+        // FIX(wtg-deadlock): the total is now 1000 (percent x 10) — wimlib's
+        // own parsed progress feeds this scale, so the GUI shows a real bar
         progress(Progress {
             phase: "wtg-apply".into(),
             done: 0,
-            total: 0,
+            total: 1000,
             message: format!("Applying Windows image (index {index})..."),
         });
         // split WIMs: primary part + --ref for the remaining parts
@@ -2076,27 +2106,90 @@ impl Engine {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .with_context(|| format!("{tool} apply failed to start"))?;
+        // FIX(wtg-deadlock): wimlib writes progress continuously to stdout and
+        // diagnostics to stderr; with both pipes unread a full 64 KiB pipe
+        // buffer blocked the child forever while we only polled try_wait() —
+        // the apply hung at 0% indefinitely. Drain both pipes in background
+        // threads (EOF arrives as soon as the child exits) and surface the
+        // latest "[ 42.7% ]"-style percentage as the progress bar value.
+        let mut stdout_pipe = child.stdout.take().expect("apply: piped stdout");
+        let mut stderr_pipe = child.stderr.take().expect("apply: piped stderr");
+        let pct = Arc::new(AtomicU32::new(0));
+        let pct_watcher = Arc::clone(&pct);
+        let stdout_thread = std::thread::spawn(move || {
+            // keep a small tail window so a percent split across read() calls
+            // is still seen; only the parsed value survives, not the output
+            let mut tail: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 8 * 1024];
+            loop {
+                match stdout_pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&chunk[..n]);
+                        if let Some(v) = scan_progress_percent(&tail) {
+                            pct_watcher.store(v, Ordering::Relaxed);
+                        }
+                        let keep = tail.len().saturating_sub(64);
+                        tail.drain(..keep);
+                    }
+                }
+            }
+        });
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let mut last_reported = 0u32;
         loop {
             match child.try_wait()? {
                 Some(status) => {
+                    let err = String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default())
+                        .trim()
+                        .to_string();
+                    let _ = stdout_thread.join();
                     if status.success() {
                         progress(Progress {
                             phase: "wtg-apply".into(),
-                            done: 1,
-                            total: 1,
+                            done: u64::from(pct.load(Ordering::Relaxed).max(990)),
+                            total: 1000,
                             message: "Windows image applied".into(),
                         });
                         return Ok(());
                     }
-                    bail!("wimlib-imagex apply exited with {status} — check that the target is a valid NTFS volume and that wimlib has NTFS support");
+                    bail!(
+                        "wimlib-imagex apply exited with {status} — check that the target is a \
+                         valid NTFS volume and that wimlib has NTFS support.{}",
+                        if err.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\nwimlib: {err}")
+                        }
+                    );
                 }
                 None => {
                     if let Some(c) = &self.cancel {
                         if c.load(Ordering::Relaxed) {
                             let _ = child.kill();
                             let _ = child.wait();
+                            let _ = stdout_thread.join();
+                            let _ = stderr_thread.join();
                             bail!("write cancelled by user");
                         }
+                    }
+                    // report parsed wimlib progress (percent x 10 of 1000)
+                    let p = pct.load(Ordering::Relaxed);
+                    if p != last_reported {
+                        last_reported = p;
+                        progress(Progress {
+                            phase: "wtg-apply".into(),
+                            done: u64::from(p),
+                            total: 1000,
+                            message: format!(
+                                "Applying Windows image (index {index})... {}%",
+                                p / 10
+                            ),
+                        });
                     }
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
