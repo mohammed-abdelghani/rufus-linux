@@ -615,10 +615,17 @@ fn fill_pattern(buffer: &mut [u8], pattern: u32) {
         i += 1;
     }
     let nb = if i > 0 { i - 1 } else { 0 };
-    let mut idx = nb;
-    for b in buffer.iter_mut() {
-        *b = bpattern[idx];
-        idx = if idx == 0 { nb } else { idx - 1 };
+    // FIX(bb-fill): the per-byte rotation loop re-touched all 32MiB of the
+    // badblocks chunk on every pass; build one period-aligned 64KiB template
+    // once and memcpy it over the buffer instead (same byte sequence).
+    let period = i.max(1);
+    let tlen = (64usize * 1024).div_ceil(period) * period;
+    let mut tmpl = vec![0u8; tlen];
+    for (k, b) in tmpl.iter_mut().enumerate() {
+        *b = bpattern[nb - k % period];
+    }
+    for chunk in buffer.chunks_mut(tlen) {
+        chunk.copy_from_slice(&tmpl[..chunk.len()]);
     }
 }
 
