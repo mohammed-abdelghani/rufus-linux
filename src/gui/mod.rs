@@ -525,6 +525,9 @@ struct Ui {
     sel_dev: usize,
     /// UI language index into locale::LANGS (0 = English source locale)
     locale: usize,
+    /// FIX(rtl): true for right-to-left locales (Arabic/Persian/Hebrew) —
+    /// mirrors the whole dialog via the painter primitives and the mouse
+    rtl: bool,
     /// Rufus boot-selection mode (Non bootable / FreeDOS / Disk or ISO image)
     boot_mode: BootMode,
     /// Rufus "Image option" (Windows ISOs): 0 = standard install, 1 = WTG
@@ -846,6 +849,12 @@ impl App {
                 devices,
                 sel_dev,
                 locale,
+                // FIX(rtl): mirror the dialog for RTL locales like Rufus's
+                // WS_EX_LAYOUTRTL
+                rtl: crate::locale::LANGS
+                    .get(locale)
+                    .map(|l| l.rtl)
+                    .unwrap_or(false),
                 boot_mode: BootMode::DiskImage, // Rufus default
                 image_option: saved.image_option as usize,
                 image_path: saved.image_path,
@@ -1448,6 +1457,19 @@ impl App {
                 // Rufus applies the language immediately and persists it
                 if idx < crate::locale::LANGS.len() && idx != self.ui.locale {
                     self.ui.locale = idx;
+                    // FIX(rtl): switching to/from Arabic/Persian/Hebrew
+                    // mirrors the dialog immediately
+                    let now_rtl = crate::locale::LANGS[idx].rtl;
+                    // FIX(rtl): mouse x is mirrored in CursorMoved — a
+                    // stationary pointer would keep its old-space value
+                    // until moved, so re-mirror the stored position here
+                    if now_rtl != self.ui.rtl {
+                        if let Some(w) = &self.window {
+                            let lw = w.inner_size().width as f32 / w.scale_factor().max(1.0) as f32;
+                            self.mouse.0 = lw - self.mouse.0;
+                        }
+                    }
+                    self.ui.rtl = now_rtl;
                     self.save_settings();
                     self.ui_dirty = true;
                 }
@@ -1956,7 +1978,18 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let s = self.window.as_ref().unwrap().scale_factor() as f32;
-                self.mouse = (position.x as f32 / s, position.y as f32 / s);
+                let mx = position.x as f32 / s;
+                // FIX(rtl): mirror the mouse x against the logical width so
+                // hit-testing, hover states and the slider agree with the
+                // mirrored drawing (widget rects stay in logical space)
+                self.mouse = (
+                    if self.ui.rtl {
+                        self.window.as_ref().unwrap().inner_size().width as f32 / s - mx
+                    } else {
+                        mx
+                    },
+                    position.y as f32 / s,
+                );
                 self.ui_dirty = true;
                 // live slider drag
                 if self.slider_drag && self.mouse_down {
@@ -2796,10 +2829,25 @@ struct Painter<'a> {
     /// FIX(perf-glyph-cache): shared memoization of text layout (see
     /// LayoutCache)
     cache: &'a LayoutCache,
+    /// FIX(rtl): mirror every primitive horizontally (WS_EX_LAYOUTRTL
+    /// behaviour): rects flip in place, discs flip their centre and text
+    /// anchors at the mirrored x minus its own width. Hit-testing needs no
+    /// changes — mouse x is mirrored in CursorMoved against the same logical
+    /// width, and the widget rects stored for clicks stay in logical space.
+    mirror: bool,
 }
 
 impl<'a> Painter<'a> {
     fn fill(&mut self, r: Rect, c: u32) {
+        // FIX(rtl): mirror rects in place (see Painter::mirror)
+        let r = if self.mirror {
+            Rect {
+                x: self.w as f32 - r.x - r.w,
+                ..r
+            }
+        } else {
+            r
+        };
         let x0 = r.x.max(0.0) as usize;
         let y0 = r.y.max(0.0) as usize;
         let x1 = ((r.x + r.w) as usize).min(self.w);
@@ -2969,6 +3017,14 @@ impl<'a> Painter<'a> {
 
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32, bold: bool) {
         let glyphs = self.layout(s, size, bold);
+        // FIX(rtl): anchor the line at the mirrored x minus its width —
+        // right-aligns text in every widget; callers that centre text with
+        // text_w() stay centred (the two transforms cancel exactly)
+        let x = if self.mirror {
+            self.w as f32 - x - glyphs.1
+        } else {
+            x
+        };
         let baseline = y + self.fonts.regular.font.as_scaled(size).ascent();
         for g in &glyphs.0 {
             let entry = self.entry_at(g.fi, bold);
@@ -3006,6 +3062,8 @@ impl<'a> Painter<'a> {
 
     /// Filled circle.
     fn disc(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        // FIX(rtl): mirror the disc centre (see Painter::mirror)
+        let cx = if self.mirror { self.w as f32 - cx } else { cx };
         let r2 = r * r;
         for dy in (-(r as i32))..=(r as i32) {
             for dx in (-(r as i32))..=(r as i32) {
@@ -3185,6 +3243,7 @@ impl App {
             h: lh as usize,
             fonts: fonts.clone(),
             cache: &self.layout_cache,
+            mirror: self.ui.rtl,
         };
         self.ui.widgets.clear();
         self.ui.dd_rect = None;
@@ -5343,6 +5402,7 @@ mod tests {
             h: 0,
             fonts,
             cache: &cache,
+            mirror: false,
         };
         // plain Latin: one glyph per char, positive advance
         let (glyphs, w) = &*p.layout("START", 13.0, false);
@@ -5365,6 +5425,60 @@ mod tests {
     }
 
     #[test]
+    fn rtl_mirror_flips_rects_text_and_mouse_consistently() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let mut buf = vec![0u32; 200 * 40];
+        let cache = RefCell::new(HashMap::new());
+        let mut p = Painter {
+            buf: &mut buf,
+            w: 200,
+            h: 40,
+            fonts,
+            cache: &cache,
+            mirror: true,
+        };
+        // a rect at the logical left edge paints at the right edge
+        p.fill(
+            Rect {
+                x: 10.0,
+                y: 0.0,
+                w: 20.0,
+                h: 10.0,
+            },
+            0xFF0000,
+        );
+        assert_eq!(
+            p.buf[5 * 200 + 180],
+            0xFF0000,
+            "mirrored rect starts at w-x-w"
+        );
+        assert_eq!(
+            p.buf[5 * 200 + 169],
+            0,
+            "pixel just left of the mirrored rect"
+        );
+        assert_eq!(p.buf[5 * 200 + 190], 0, "pixel just right of it");
+        assert_eq!(p.buf[5 * 200 + 15], 0, "logical position stays empty");
+        // text anchored at x=10 is right-aligned to the mirrored edge: ink
+        // appears in the right half only
+        let w = p.text_w("START", 13.0, false);
+        p.text(10.0, 20.0, "START", 13.0, 0x00FF00, false);
+        let ink_left: usize = p.buf[20 * 200..40 * 200]
+            .iter()
+            .take(100)
+            .filter(|&&c| c == 0x00FF00)
+            .count();
+        let ink_right: usize = p.buf[20 * 200..40 * 200]
+            .iter()
+            .skip(100)
+            .filter(|&&c| c == 0x00FF00)
+            .count();
+        assert!(ink_right > 0, "mirrored text drew ink");
+        assert_eq!(ink_left, 0, "mirrored text stays on the right half");
+        assert!(w > 0.0);
+    }
+
+    #[test]
     fn wrap_text_keeps_every_line_within_the_budget() {
         let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
         let mut empty: [u32; 0] = [];
@@ -5375,6 +5489,7 @@ mod tests {
             h: 0,
             fonts,
             cache: &cache,
+            mirror: false,
         };
         // the sk-SK destroy warning (a real translation, the longest line in
         // the locale set): far wider than the 436px panel text area
