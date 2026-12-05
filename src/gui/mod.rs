@@ -558,7 +558,15 @@ struct Ui {
     advanced_open: bool,
     fmt_advanced_open: bool,
     recent: Vec<String>,
-    log: Vec<String>,
+    /// FIX(log-deque): a Vec whose cap dropped the oldest line with
+    /// remove(0) — an O(n) shift of up to 1000 Strings per appended line.
+    /// A VecDeque pops the front in O(1); every other use (indexing for the
+    /// scroll window, Save log) is unchanged.
+    log: std::collections::VecDeque<String>,
+    /// FIX(log-throttle): last (phase, 5%-bucket) written to the log, so a
+    /// progress stream only logs on bucket/phase changes
+    last_log_phase: Option<String>,
+    last_log_bucket: Option<u32>,
     log_open: bool,
     /// Scroll offset (in lines from the tail); None = follow the bottom
     /// like Rufus's auto-scrolling log edit
@@ -838,7 +846,7 @@ impl App {
                 advanced_open: saved.advanced_open,
                 fmt_advanced_open: false,
                 recent: saved.recent_images,
-                log: if saved.persistent_log {
+                log: std::collections::VecDeque::from(if saved.persistent_log {
                     // Rufus parity: a persistent log starts with a ctime-style
                     // session-start timestamp line
                     vec![
@@ -847,7 +855,9 @@ impl App {
                     ]
                 } else {
                     vec![crate::locale::tr(locale, "READY").to_string()]
-                },
+                }),
+                last_log_phase: None,
+                last_log_bucket: None,
                 log_open: false,
                 log_scroll: None,
                 progress: None,
@@ -965,7 +975,10 @@ impl App {
     /// it exits — appended when the "Persistent log" setting is on, otherwise
     /// overwritten. (Ctrl-P parity; "persistent" only controls the append.)
     fn save_persistent_log(&self) {
-        if let Some(p) = crate::config::save_log(&self.ui.log, self.ui.persistent_log) {
+        if let Some(p) = crate::config::save_log(
+            &self.ui.log.iter().cloned().collect::<Vec<_>>(),
+            self.ui.persistent_log,
+        ) {
             eprintln!("log saved to {}", p.display());
         }
     }
@@ -996,11 +1009,11 @@ impl App {
     }
 
     fn push_log(&mut self, s: impl Into<String>) {
-        self.ui.log.push(s.into());
+        self.ui.log.push_back(s.into());
         // deliberate deviation from Rufus (~2 GiB cap): bounded memory, but
         // big enough that "Save log" keeps the full session
         if self.ui.log.len() > 1000 {
-            self.ui.log.remove(0);
+            self.ui.log.pop_front();
             // keep the scroll window glued to the tail when we drop a line
             if let Some(off) = self.ui.log_scroll.as_mut() {
                 *off = off.saturating_sub(1);
@@ -1793,7 +1806,7 @@ impl App {
         }
         let (tx, rx) = channel();
         self.ui.log_save_rx = Some(rx);
-        let lines = self.ui.log.clone();
+        let lines: Vec<String> = self.ui.log.iter().cloned().collect();
         let l = self.ui.locale;
         std::thread::spawn(move || {
             // desktop save pickers, in order of preference; Rufus starts in
@@ -2097,11 +2110,29 @@ impl App {
             match msg {
                 WorkerMsg::Progress(p) => {
                     let total = p.total.max(1) as f64;
-                    self.ui.progress = Some((p.phase.clone(), p.done as f64 / total));
-                    self.push_log(format!(
-                        "[{}] {} {}/{}",
-                        p.phase, p.message, p.done, p.total
-                    ));
+                    let frac = p.done as f64 / total;
+                    self.ui.progress = Some((p.phase.clone(), frac));
+                    // FIX(log-throttle): every progress callback used to
+                    // append a log line — a badblocks pass alone emitted two
+                    // per 32MiB chunk (~4000 lines per pass on a 64GB stick),
+                    // flushing the useful lines out of the 1000-line log.
+                    // The bar still updates on every message; the log only
+                    // records a line when the phase changes or progress
+                    // crosses a 5% bucket. Messages that carry a non-empty
+                    // `message` (phase starts, badblocks pass summaries) are
+                    // always kept — they are the informative ones.
+                    let bucket = (frac * 20.0).floor() as u32;
+                    let keep = !p.message.is_empty()
+                        || self.ui.last_log_phase.as_deref() != Some(p.phase.as_str())
+                        || self.ui.last_log_bucket.is_none_or(|b| b != bucket);
+                    if keep {
+                        self.ui.last_log_phase = Some(p.phase.clone());
+                        self.ui.last_log_bucket = Some(bucket);
+                        self.push_log(format!(
+                            "[{}] {} {}/{}",
+                            p.phase, p.message, p.done, p.total
+                        ));
+                    }
                 }
                 WorkerMsg::Done(res) => {
                     self.ui.running = false;
@@ -3880,7 +3911,13 @@ impl App {
                 None => len.saturating_sub(max_lines),
             };
             let mut ly = log_rect.y + 4.0;
-            for line in &self.ui.log[start..] {
+            // FIX(log-clip): the loop drew every line from `start` to the
+            // end of the log — with the view scrolled up that is the whole
+            // buffer, and since text() only clips at the frame edge the
+            // overflow was painted straight over the Clear/Save/Close row.
+            // Draw only the rows that fit the panel.
+            let end = (start + max_lines).min(len);
+            for line in self.ui.log.iter().skip(start).take(end - start) {
                 let disp: String = line.chars().take(96).collect();
                 p.text(
                     log_rect.x + 6.0,
