@@ -29,7 +29,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
 use crate::device::{self, Device};
 use crate::engine::{self, Engine, Options, PartitionScheme, Progress};
@@ -703,6 +703,16 @@ enum Widget {
     LogSave,
     LogClose,
     LogScroll,
+}
+
+/// Decode the packaged 64x64 RGBA PNG into a winit window icon.
+/// FIX(icon): see resumed().
+fn window_icon() -> Option<Icon> {
+    const PNG: &[u8] = include_bytes!("../../packaging/rufus-linux.png");
+    let img = image::load_from_memory(PNG).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
 pub fn run(locale_override: Option<usize>) -> Result<()> {
@@ -1923,6 +1933,10 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Rufus-linux")
+            // FIX(icon): the window had no taskbar/title icon — decode the
+            // packaged 64x64 PNG once at startup; a decode failure just
+            // means no icon, never a broken window.
+            .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(W as f64, 560.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         let ctx = Context::new(window.clone()).expect("softbuffer ctx");

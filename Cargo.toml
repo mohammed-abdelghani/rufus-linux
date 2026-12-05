@@ -28,6 +28,9 @@ md-5 = "0.11"
 flate2 = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# Window/taskbar icon: decode the packaged 64x64 PNG once (png-only build of
+# the image crate; no other image features are pulled in).
+image = { version = "0.25", default-features = false, features = ["png"] }
 ab_glyph = "0.2"
 # Text shaping + bidi for the multilingual UI (Arabic/Hebrew/Indic/Thai scripts
 # in the Rufus locale set); pure Rust, no C toolchain needed.
