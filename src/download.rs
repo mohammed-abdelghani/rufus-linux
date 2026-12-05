@@ -15,7 +15,7 @@
 //! reported through callbacks/`AtomicBool` so the GUI can drive them.
 
 use anyhow::{anyhow, bail, Result};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -864,23 +864,6 @@ pub struct DownloadResult {
     pub verified: bool,
 }
 
-/// SHA-1 + SHA-256 of a file, streamed in 1 MiB chunks (same recipe as the
-/// GUI's image-hashes dialog).
-fn stream_sha256(path: &Path) -> Result<String> {
-    use sha2::Digest as _;
-    let mut f = std::fs::File::open(path)?;
-    let mut d = sha2::Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        d.update(&buf[..n]);
-    }
-    Ok(hex(&d.finalize()))
-}
-
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -888,6 +871,19 @@ fn hex(b: &[u8]) -> String {
 /// Download `url` into `dest_dir` via curl, reporting progress and honouring
 /// `cancel`. The file is removed on cancellation, curl failure or digest
 /// mismatch — a partial ISO never masquerades as a good one.
+/// Download `url` into `dest_dir` via curl, reporting progress and honouring
+/// `cancel`. FIX(dl-resume): the old flow let curl write the final file
+/// directly and re-read it afterwards for the SHA-256 — a second full pass
+/// over a ~5GB ISO — and deleted the partial file on cancel/failure.
+///
+/// The transfer now streams through this process: each chunk is appended to
+/// a `<name>.part` file and fed into the SHA-256 digest in the same pass.
+/// A cancelled or failed attempt keeps the `.part` file, so the next run
+/// resumes the server's remaining bytes with `--continue-at` (the partial
+/// bytes are hashed first so the digest still covers the whole file). Only
+/// a fully transferred, digest-checked download is renamed to the final
+/// never-overwriting destination — a partial file never masquerades as a
+/// good ISO.
 pub fn download_iso(
     url: &str,
     dest_dir: &Path,
@@ -895,78 +891,173 @@ pub fn download_iso(
     cancel: &Arc<AtomicBool>,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<DownloadResult> {
+    use sha2::{Digest, Sha256};
     let file_name = url_file_name(url);
-    let dest = unique_dest(dest_dir, &file_name);
+    let part = dest_dir.join(format!("{file_name}.part"));
     let total = content_length(url);
+    let started = Instant::now();
     progress(0, total);
 
-    let mut child = Command::new("curl")
-        .arg("-sS")
-        .arg("-L")
-        .arg("--fail")
-        .arg("--retry=2")
-        .arg("--retry-delay=2")
-        // abort when the transfer stalls (<10 KiB/s for 30 s)
-        .arg("--speed-limit=10240")
-        .arg("--speed-time=30")
-        .arg("--user-agent")
-        .arg(USER_AGENT)
-        .arg("--output")
-        .arg(&dest)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .arg(url)
-        .spawn()
-        .map_err(|e| anyhow!("could not start curl: {e}"))?;
+    let mut hasher = Sha256::new();
+    // a leftover .part from an earlier cancelled/failed run: hash its bytes
+    // so the final digest covers prefix + remainder, and resume from its end
+    let mut written: u64 = 0;
+    if part.exists() {
+        let mut f = std::fs::File::open(&part)?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            written += n as u64;
+        }
+    }
+    progress(written, total);
 
-    let mut last = 0u64;
-    let started = Instant::now();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
+    // transfer loop: at most two attempts — resumed, then fresh from zero
+    // when the server rejects the Range request
+    let mut resumed_attempt = written > 0;
+    let (bytes, sha256) = loop {
+        let mut cmd = Command::new("curl");
+        cmd.arg("-sS")
+            .arg("-L")
+            .arg("--fail")
+            .arg("--retry=2")
+            .arg("--retry-delay=2")
+            // abort when the transfer stalls (<10 KiB/s for 30 s)
+            .arg("--speed-limit=10240")
+            .arg("--speed-time=30")
+            .arg("--user-agent")
+            .arg(USER_AGENT);
+        if resumed_attempt && written > 0 {
+            cmd.arg("--continue-at").arg(written.to_string());
+        }
+        cmd.arg("--output")
+            .arg("-") // stream the body to us instead of writing the file itself
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .arg(url);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow!("could not start curl: {e}"))?;
+        // drain stderr in a thread — an unread full pipe blocks curl forever
+        // (same deadlock the wimlib apply path used to have)
+        let mut stderr_pipe = child.stderr.take().expect("curl stderr piped");
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let mut stdout_pipe = child.stdout.take().expect("curl stdout piped");
+
+        // append: with --continue-at the resume offset is exactly the file's
+        // current length, and a fresh start truncates the part first
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)?;
+        let mut chunk = vec![0u8; 1 << 20];
+        let mut last_report = written;
+        let mut io_err: Option<std::io::Error> = None;
+        let mut cancelled = false;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            match stdout_pipe.read(&mut chunk) {
+                Ok(0) => break, // body fully received
+                Ok(n) => {
+                    out.write_all(&chunk[..n])?;
+                    hasher.update(&chunk[..n]);
+                    written += n as u64;
+                    if written >= last_report + (1 << 20) {
+                        progress(written, total);
+                        last_report = written;
+                    }
+                }
+                Err(e) => {
+                    io_err = Some(e);
+                    break;
+                }
+            }
+        }
+        let _ = out.flush();
+        let _ = out.sync_all();
+        drop(out);
+        let finish = |child: &mut std::process::Child,
+                      stderr_thread: std::thread::JoinHandle<Vec<u8>>|
+         -> String {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_file(&dest);
+            String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default())
+                .trim()
+                .to_string()
+        };
+        if cancelled {
+            let _err = finish(&mut child, stderr_thread);
+            // the .part stays on disk — the next run resumes it
             bail!("download cancelled by user");
         }
-        if let Some(st) = child.try_wait()? {
-            if !st.success() {
-                let err = child
-                    .stderr
-                    .take()
-                    .map(|mut s| {
-                        let mut buf = Vec::new();
-                        let _ = s.read_to_end(&mut buf);
-                        String::from_utf8_lossy(&buf).trim().to_string()
-                    })
-                    .unwrap_or_default();
-                let _ = std::fs::remove_file(&dest);
+        if let Some(e) = io_err {
+            let _err = finish(&mut child, stderr_thread);
+            bail!("download interrupted: {e}");
+        }
+        let st = child.wait()?;
+        let err = String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default())
+            .trim()
+            .to_string();
+        progress(written, total);
+        // server sent less than the announced size (or lied about
+        // content-length) — treat as incomplete rather than publish
+        let short = total.is_some_and(|t| written < t);
+        if !st.success() || short {
+            // FIX(dl-resume): a resumed request answered 416 (Range Not
+            // Satisfiable) with the part already at the announced size means
+            // the body was fully received in an earlier run — its bytes are
+            // all hashed, so publish instead of restarting a 5GB transfer.
+            if resumed_attempt && st.code() == Some(33) && total.is_some_and(|t| written >= t) {
+                break (written, hex(&hasher.finalize()));
+            }
+            if resumed_attempt {
+                // the Range request was rejected or the resumed stream broke
+                // early — fall back to a fresh download over the truncated
+                // part (hash restarts with it)
+                resumed_attempt = false;
+                hasher = Sha256::new();
+                written = 0;
+                std::fs::File::create(&part)?; // truncate
+                progress(0, total);
+                continue;
+            }
+            if short {
                 bail!(
-                    "download failed after {}: {}",
+                    "download incomplete after {}: got {} of {} bytes",
                     humantime_s(started.elapsed()),
-                    if err.is_empty() {
-                        "curl error".to_string()
-                    } else {
-                        err
-                    }
+                    written,
+                    total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
                 );
             }
-            break;
+            bail!(
+                "download failed after {}: {}",
+                humantime_s(started.elapsed()),
+                if err.is_empty() {
+                    "curl error".to_string()
+                } else {
+                    err
+                }
+            );
         }
-        let sz = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-        if sz != last {
-            progress(sz, total);
-            last = sz;
-        }
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    progress(bytes, total);
+        break (written, hex(&hasher.finalize()));
+    };
 
-    let sha256 = stream_sha256(&dest)?;
+    // verify before publishing
     let verified = match expected_sha256 {
         Some(want) => {
             if !sha256.eq_ignore_ascii_case(want) {
-                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::remove_file(&part);
                 bail!(
                     "SHA-256 mismatch for {file_name}: got {}, expected {} — the download was deleted",
                     &sha256[..12.min(sha256.len())],
@@ -977,6 +1068,8 @@ pub fn download_iso(
         }
         None => false,
     };
+    let dest = unique_dest(dest_dir, &file_name);
+    std::fs::rename(&part, &dest)?;
     Ok(DownloadResult {
         path: dest,
         file_name,
@@ -1000,6 +1093,23 @@ fn humantime_s(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Streamed digest helper for the known-vector test (the production
+    /// download path now hashes while streaming instead of a second pass).
+    fn stream_sha256(path: &Path) -> Result<String> {
+        use sha2::Digest as _;
+        let mut f = std::fs::File::open(path)?;
+        let mut d = sha2::Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            d.update(&buf[..n]);
+        }
+        Ok(hex(&d.finalize()))
+    }
 
     #[test]
     fn parse_sums_handles_all_published_formats() {

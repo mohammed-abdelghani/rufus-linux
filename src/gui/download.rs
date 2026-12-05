@@ -190,8 +190,8 @@ impl App {
         self.ui_dirty = true;
     }
 
-    /// Esc / Close — closing mid-download cancels it (curl is killed and the
-    /// partial file removed by the engine).
+    /// Esc / Close — closing mid-download cancels it (curl is killed; the
+    /// `<name>.part` file is kept and the next attempt resumes it).
     pub(super) fn dl_close(&mut self) {
         if let Some(t) = &self.ui.dl_cancel {
             t.store(true, Ordering::Relaxed);
