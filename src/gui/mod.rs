@@ -12,7 +12,7 @@
 //! with the same look.
 
 use ab_glyph::{Font as _, ScaleFont as _};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha512};
@@ -745,9 +745,19 @@ pub fn run(locale_override: Option<usize>) -> Result<()> {
         }
     }
 
+    // FIX(no-fonts): with no usable font the window opened completely blank
+    // (every string renders as nothing) with no hint why — fail fast with
+    // the package to install instead. Fonts load once here and are handed
+    // to the app (previously App::new loaded them itself).
+    let fonts = load_fonts();
+    if fonts.is_none() {
+        bail!(
+            "no usable UI font found — install fonts-dejavu-core and fonts-liberation              (Debian/Ubuntu) or dejavu-sans-fonts and liberation-fonts (Fedora), then retry"
+        );
+    }
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(locale_override);
+    let mut app = App::new(locale_override, fonts);
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -792,7 +802,7 @@ enum FileDialogResult {
 }
 
 impl App {
-    fn new(locale_override: Option<usize>) -> Self {
+    fn new(locale_override: Option<usize>, fonts: Option<Fonts>) -> Self {
         let (tx, rx) = channel();
         // restore persisted settings (image, device, options)
         let saved = crate::config::load();
@@ -907,7 +917,7 @@ impl App {
                 dl: download::DlDialog::new(),
                 dl_rx: None,
                 dl_cancel: None,
-                fonts: load_fonts(),
+                fonts,
             },
             mouse: (0.0, 0.0),
             mouse_down: false,
@@ -4226,10 +4236,13 @@ impl App {
                 0x505050,
                 false,
             );
+            // FIX(about-link): pointed at upstream Rufus's repo — this dialog
+            // describes this project; upstream is credited below in the
+            // README's Acknowledgements instead.
             p.text(
                 panel.x + 14.0,
                 panel.y + 82.0,
-                "Licensed GPL-3.0 — https://github.com/pbatard/rufus",
+                "GPL-3.0 — https://github.com/mohammed-abdelghani/rufus-linux",
                 12.0,
                 0x505050,
                 false,

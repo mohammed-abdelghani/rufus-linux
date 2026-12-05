@@ -225,6 +225,8 @@ jobs:
             --deb-recommends ntfs-3g \
             --deb-recommends exfatprogs \
             --deb-recommends curl \
+            --deb-recommends fonts-dejavu-core \
+            --deb-recommends fonts-liberation \
             --deb-suggests zenity \
             -C dist/stage usr
 
@@ -238,6 +240,8 @@ jobs:
             --depends "glibc >= ${GLIBC_FLOOR}" \
             --depends libX11 \
             --depends libxcb \
+            --recommends dejavu-sans-fonts \
+            --recommends liberation-fonts \
             -C dist/stage usr
 
           # fpm writes to the current directory; collect everything into dist/
