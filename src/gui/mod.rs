@@ -683,6 +683,8 @@ enum Widget {
     AboutClose,
     HashBtn,
     HashOk,
+    /// FIX(hash-copy): click a hash field to copy its digest (row 0-3)
+    HashCopy(usize),
     WueChk(usize),
     WueOk,
     WueCancel,
@@ -1770,6 +1772,25 @@ impl App {
         }
     }
 
+    /// Digest behind hash-dialog row `i` (FIX(hash-copy)): the SHA-512 row
+    /// carries the real value whenever the hashes are ready, even while the
+    /// enable-extras hint is what gets displayed. Returns (label, digest).
+    fn hash_dialog_value(&self, i: usize) -> Option<(String, String)> {
+        const LABELS: [&str; 4] = ["MD5", "SHA1", "SHA256", "SHA512"];
+        match &self.ui.hash_state {
+            Some(HashState::Ready(h)) => {
+                let v = match i {
+                    0 => h.md5.clone(),
+                    1 => h.sha1.clone(),
+                    2 => h.sha256.clone(),
+                    _ => h.sha512.clone(),
+                };
+                LABELS.get(i).map(|l| ((*l).to_string(), v))
+            }
+            _ => None,
+        }
+    }
+
     fn spawn_file_dialog(&mut self) {
         let (tx, rx) = channel();
         self.ui.dlg_rx = Some(rx);
@@ -2463,8 +2484,28 @@ impl App {
         if self.ui.hash_open {
             for (r, w) in self.ui.widgets.iter().rev() {
                 if r.contains(mx, my) {
-                    if matches!(w, Widget::HashOk) {
-                        self.ui.hash_open = false;
+                    match w {
+                        Widget::HashOk => self.ui.hash_open = false,
+                        Widget::HashCopy(i) => {
+                            // FIX(hash-copy): copy the row's digest via the
+                            // existing arboard dependency; the SHA-512 row
+                            // copies the real digest even while the hint
+                            // text is displayed instead of it.
+                            if let Some((label, value)) = self.hash_dialog_value(*i) {
+                                let copied = arboard::Clipboard::new()
+                                    .and_then(|mut cb| cb.set_text(value.clone()))
+                                    .is_ok();
+                                if copied {
+                                    self.push_log(format!(
+                                        "Copied {}: {}…",
+                                        label,
+                                        &value[..16.min(value.len())]
+                                    ));
+                                }
+                            }
+                            self.ui_dirty = true;
+                        }
+                        _ => {}
                     }
                     break;
                 }
@@ -4496,7 +4537,7 @@ impl App {
                 ],
             };
             let mut ry = panel.y + 46.0;
-            for (label, value) in rows {
+            for (i, (label, value)) in rows.iter().enumerate() {
                 p.text(panel.x + 14.0, ry + 4.0, label, 13.0, TEXT, false);
                 let box_rect = Rect {
                     x: panel.x + 80.0,
@@ -4506,6 +4547,9 @@ impl App {
                 };
                 p.fill(box_rect, FIELD);
                 p.frame(box_rect, BORDER);
+                // FIX(hash-copy): every field is clickable and copies its
+                // digest (see Widget::HashCopy)
+                self.ui.widgets.push((box_rect, Widget::HashCopy(i)));
                 // FIX(overflow): values were cut at 64 chars and drawn at
                 // 12px — a SHA-256 (64 hex) measured 489px in a 380px box and
                 // SHA-512 lost half its digits. Hex digests are now split into
@@ -4534,6 +4578,14 @@ impl App {
                 }
                 ry += 44.0;
             }
+            p.text(
+                panel.x + 14.0,
+                ry + 2.0,
+                crate::locale::tr(lang, "Click a field to copy it"),
+                10.0,
+                0x808080,
+                false,
+            );
             let ok = Rect {
                 x: panel.x + panel.w - 100.0,
                 y: panel.y + ph - 42.0,
