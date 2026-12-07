@@ -570,6 +570,11 @@ struct Ui {
     /// progress stream only logs on bucket/phase changes
     last_log_phase: Option<String>,
     last_log_bucket: Option<u32>,
+    /// FIX(kbd-nav): keyboard-highlighted row of the open dropdown (None =
+    /// follow the mouse hover); kept across arrow presses only
+    dd_kbd: Option<usize>,
+    /// FIX(kbd-nav): index into FOCUS_ORDER of the combo Tab focuses next
+    focus_idx: usize,
     log_open: bool,
     /// Scroll offset (in lines from the tail); None = follow the bottom
     /// like Rufus's auto-scrolling log edit
@@ -889,6 +894,8 @@ impl App {
                 }),
                 last_log_phase: None,
                 last_log_bucket: None,
+                dd_kbd: None,
+                focus_idx: 0,
                 log_open: false,
                 log_scroll: None,
                 progress: None,
@@ -2104,6 +2111,30 @@ impl ApplicationHandler for App {
                         {
                             self.handle_alt_key(c.as_str());
                         }
+                        // FIX(kbd-nav): Tab / Shift+Tab move between the
+                        // combos (opening the next one); Esc closes it
+                        Key::Named(NamedKey::Tab) => {
+                            self.cycle_focus(!self.modifiers.state().shift_key());
+                        }
+                        // FIX(kbd-nav): arrows walk the open dropdown list,
+                        // Enter/Space pick the highlighted row. Rufus's
+                        // combos are keyboard-operable; these were mouse-only.
+                        Key::Named(NamedKey::ArrowDown) if self.ui.open_dd.is_some() => {
+                            self.dd_kbd_move(1);
+                        }
+                        Key::Named(NamedKey::ArrowUp) if self.ui.open_dd.is_some() => {
+                            self.dd_kbd_move(-1);
+                        }
+                        Key::Named(NamedKey::Enter | NamedKey::Space)
+                            if self.ui.open_dd.is_some() && self.ui.dd_kbd.is_some() =>
+                        {
+                            if let Some(dd) = self.ui.open_dd {
+                                let idx = self.ui.dd_kbd.unwrap_or(0);
+                                self.ui.open_dd = None;
+                                self.ui.dd_kbd = None;
+                                self.select_dd(dd, idx);
+                            }
+                        }
                         Key::Named(NamedKey::Backspace) => self.handle_backspace(),
                         Key::Named(NamedKey::Escape) => {
                             // Rufus: Esc cancels the dialog / closes the dropdown
@@ -2129,6 +2160,7 @@ impl ApplicationHandler for App {
                                 self.ui.browser = None;
                             }
                             self.ui.open_dd = None;
+                            self.ui.dd_kbd = None;
                         }
                         Key::Named(NamedKey::Enter) => {
                             if self.ui.confirm {
@@ -2401,6 +2433,87 @@ impl App {
         }
     }
 
+    /// FIX(kbd-nav): move the keyboard highlight through the open dropdown
+    /// and open the list with the current selection when no row is
+    /// highlighted yet (first arrow press starts from the selected item).
+    fn dd_kbd_move(&mut self, delta: i32) {
+        let Some(dd) = self.ui.open_dd else { return };
+        let n = self.dd_items(dd).len();
+        if n == 0 {
+            return;
+        }
+        let next = match self.ui.dd_kbd {
+            Some(k) => (k as i64 + delta as i64).clamp(0, n as i64 - 1) as usize,
+            None => self.dd_selected(dd).min(n - 1),
+        };
+        self.ui.dd_kbd = Some(next);
+        self.ui_dirty = true;
+    }
+
+    /// FIX(kbd-nav): Tab opens the next combo's list (Shift+Tab the previous
+    /// one), so every selection is reachable without the mouse. The order
+    /// follows the dialog top to bottom; the language combo comes last like
+    /// its position. A modal dialog keeps the focus to itself — Tab does
+    /// nothing there.
+    fn cycle_focus(&mut self, forward: bool) {
+        if self.ui.confirm
+            || self.ui.about
+            || self.ui.settings_open
+            || self.ui.hash_open
+            || self.ui.wue_open
+            || self.ui.wim_pick_open
+            || self.ui.browser.is_some()
+        {
+            return;
+        }
+        // the label field is a text control, not a combo; it sits between
+        // Boot and Scheme in the dialog
+        const ORDER: [Option<DD>; 9] = [
+            Some(DD::Device),
+            Some(DD::Boot),
+            None, // Volume label
+            Some(DD::Scheme),
+            Some(DD::Target),
+            Some(DD::Fs),
+            Some(DD::DiskId),
+            Some(DD::Passes),
+            Some(DD::Lang),
+        ];
+        let n = ORDER.len() as i64;
+        let step = if forward { 1 } else { -1 };
+        for k in 1..=n {
+            let i = (self.ui.focus_idx as i64 + step * k).rem_euclid(n) as usize;
+            self.ui.focus_idx = i;
+            match ORDER[i] {
+                Some(dd) => {
+                    let available = match dd {
+                        DD::DiskId => self.mbr_row_enabled() && self.ui.advanced_open,
+                        DD::Passes => self.ui.badblocks && self.ui.fmt_advanced_open,
+                        DD::Lang => true,
+                        _ => !self.ui.running,
+                    };
+                    if available {
+                        self.ui.focus_label = false;
+                        self.ui.open_dd = Some(dd);
+                        self.ui.dd_scroll = 0;
+                        self.ui.dd_kbd = None;
+                        self.ui_dirty = true;
+                        return;
+                    }
+                }
+                None => {
+                    if !self.ui.running {
+                        self.ui.open_dd = None;
+                        self.ui.dd_kbd = None;
+                        self.ui.focus_label = true;
+                        self.ui_dirty = true;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     /// Paste clipboard text into the focused field (Ctrl+V).
     fn paste_clipboard(&mut self) {
         let Ok(text) = arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) else {
@@ -2634,6 +2747,7 @@ impl App {
                 }
             }
             self.ui.open_dd = None;
+            self.ui.dd_kbd = None;
             return;
         }
 
@@ -2671,6 +2785,9 @@ impl App {
                             } else {
                                 Some(*dd)
                             };
+                            // FIX(kbd-nav): a mouse-opened list has no
+                            // keyboard row until an arrow is pressed
+                            self.ui.dd_kbd = None;
                         }
                     }
                     Widget::DeviceInfo => self.ui.advanced_open = !self.ui.advanced_open,
@@ -5087,6 +5204,18 @@ impl App {
                     // long lists (download languages etc.) scroll, 15 rows visible
                     const DD_MAX_ROWS: usize = 15;
                     let visible = items.len().min(DD_MAX_ROWS);
+                    // FIX(kbd-nav): keep the keyboard-highlighted row inside
+                    // the 15-row window as the arrows walk the list
+                    if let Some(k) = self.ui.dd_kbd {
+                        let n = items.len();
+                        let k = k.min(n - 1);
+                        let cur = self.ui.dd_scroll.min(n - visible);
+                        if k < cur {
+                            self.ui.dd_scroll = k;
+                        } else if k >= cur + visible {
+                            self.ui.dd_scroll = k + 1 - visible;
+                        }
+                    }
                     let start = self.ui.dd_scroll.min(items.len() - visible);
                     let list_h = visible as f32 * DD_ITEM_H + 4.0;
                     // the bottom-left language combo opens upward like Rufus's
@@ -5114,7 +5243,14 @@ impl App {
                             w: list.w - 2.0,
                             h: DD_ITEM_H,
                         };
-                        if hot_idx == i as i64 {
+                        // FIX(kbd-nav): once the keyboard has been used the
+                        // highlighted row wins over the mouse hover
+                        let hot = if let Some(k) = self.ui.dd_kbd {
+                            k == i
+                        } else {
+                            hot_idx == i as i64
+                        };
+                        if hot {
                             p.fill(row, 0xCCE8FF);
                         }
                         let color = if i == sel { ACCENT } else { TEXT };
