@@ -3259,6 +3259,32 @@ fn p_section(p: &mut Painter, m: f32, width: f32, y: f32, title: &str) {
     }
 }
 
+/// Truncate `s` with an ellipsis so it fits `max_w` pixels at `size`,
+/// measured with the painter (single line — pair with wrap_text for
+/// paragraphs). FIX(combo-clip): widget text used to be drawn as-is and
+/// clipped at the frame edge only — a long device model name (or a long
+/// translation in a dropdown row) ran straight past its combo box; the
+/// English device line was already measured wider than its box with a real
+/// stick attached.
+fn fit_text(p: &Painter, s: &str, max_w: f32, size: f32) -> String {
+    if p.text_w(s, size, false) <= max_w {
+        return s.to_string();
+    }
+    let ell = "\u{2026}";
+    let ell_w = p.text_w(ell, size, false);
+    let mut out = String::new();
+    for c in s.chars() {
+        let mut cand = out.clone();
+        cand.push(c);
+        if p.text_w(&cand, size, false) + ell_w > max_w {
+            break;
+        }
+        out = cand;
+    }
+    out.push_str(ell);
+    out
+}
+
 /// Word-wrap `s` to `max_w` pixels at `size`, measuring with the painter so
 /// widths match what gets drawn. Paragraphs split on '\n' first; a single
 /// word wider than `max_w` still gets its own line (no clipping mid-word).
@@ -5045,7 +5071,8 @@ impl App {
                 let color = if sel { ACCENT } else { TEXT };
                 let row_text =
                     crate::locale::trf(lang, "{0} (image {1})", &[name, &idx.to_string()]);
-                p.text(row.x + 6.0, iy + 3.0, &row_text, 12.0, color, false);
+                let shown = fit_text(&p, &row_text, row.w - 12.0, 12.0);
+                p.text(row.x + 6.0, iy + 3.0, &shown, 12.0, color, false);
                 self.ui.widgets.push((row, Widget::WimPickRow(i)));
             }
             let ok = Rect {
@@ -5168,7 +5195,8 @@ impl App {
                     } else {
                         TEXT_DIS
                     };
-                    p.text(row.x + 6.0, ry + 2.0, &line, 12.0, color, false);
+                    let shown = fit_text(&p, &line, row.w - 12.0, 12.0);
+                    p.text(row.x + 6.0, ry + 2.0, &shown, 12.0, color, false);
                     if clickable {
                         self.ui.widgets.push((row, Widget::BrowserRow(i)));
                     }
@@ -5254,7 +5282,9 @@ impl App {
                             p.fill(row, 0xCCE8FF);
                         }
                         let color = if i == sel { ACCENT } else { TEXT };
-                        p.text(row.x + 6.0, iy + 3.0, item, 12.0, color, false);
+                        // FIX(combo-clip): dropdown rows fit their text too
+                        let shown = fit_text(&p, item, row.w - 12.0, 12.0);
+                        p.text(row.x + 6.0, iy + 3.0, &shown, 12.0, color, false);
                         self.ui.widgets.push((row, Widget::DropdownItem(dd, i)));
                     }
                     self.ui.dd_rect = Some((dd, list));
@@ -5303,7 +5333,10 @@ impl App {
         };
         p.frame(r, border);
         let tcolor = if enabled { TEXT } else { TEXT_DIS };
-        p.text(r.x + 6.0, r.y + 5.0, text, 12.0, tcolor, false);
+        // FIX(combo-clip): long device model names overflowed the box; fit
+        // the label, leaving room for the 6px inset and the arrow zone
+        let shown = fit_text(p, text, r.w - 26.0, 12.0);
+        p.text(r.x + 6.0, r.y + 5.0, &shown, 12.0, tcolor, false);
         // dropdown arrow
         let ax = r.x + r.w - 16.0;
         let ay = r.y + r.h / 2.0;
@@ -5330,9 +5363,10 @@ impl App {
         };
         p.frame(r, border);
         let tcolor = if enabled { TEXT } else { TEXT_DIS };
-        p.text(r.x + 6.0, r.y + 5.0, text, 12.0, tcolor, false);
+        let shown = fit_text(p, text, r.w - 12.0, 12.0);
+        p.text(r.x + 6.0, r.y + 5.0, &shown, 12.0, tcolor, false);
         if focused && enabled {
-            let tw = p.text_w(text, 12.0, false);
+            let tw = p.text_w(&shown, 12.0, false);
             p.fill(
                 Rect {
                     x: r.x + 6.0 + tw + 1.0,
@@ -5612,6 +5646,32 @@ mod tests {
         assert!(ink_right > 0, "mirrored text drew ink");
         assert_eq!(ink_left, 0, "mirrored text stays on the right half");
         assert!(w > 0.0);
+    }
+
+    #[test]
+    fn fit_text_ellipsizes_overlong_strings_and_keeps_short_ones() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let mut empty: [u32; 0] = [];
+        let cache = RefCell::new(HashMap::new());
+        let p = Painter {
+            buf: &mut empty,
+            w: 0,
+            h: 0,
+            fonts,
+            cache: &cache,
+            mirror: false,
+        };
+        let max_w = 200.0;
+        // short text passes through untouched
+        assert_eq!(fit_text(&p, "READY", max_w, 12.0), "READY");
+        // a long device line is cut to fit WITH the ellipsis inside max_w
+        let long = "/dev/sdb [SanDisk Ultra Plus Retail 256GB USB 3.2 Gen 1]";
+        let shown = fit_text(&p, long, max_w, 12.0);
+        assert!(shown != long);
+        assert!(shown.ends_with('\u{2026}'));
+        assert!(p.text_w(&shown, 12.0, false) <= max_w);
+        // the kept prefix is a real prefix of the input
+        assert!(long.starts_with(shown.trim_end_matches('\u{2026}')));
     }
 
     #[test]
