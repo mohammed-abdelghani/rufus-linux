@@ -420,10 +420,19 @@ pub struct WimImage {
 /// List the editions inside the Windows image of an ISO without extracting
 /// the whole WIM: the WIM header (first bytes of the install.wim extent)
 /// points at its XML metadata resource, which holds the image names.
+/// FIX(wtg-parse): WTG used to re-open and re-parse the whole ISO here,
+/// although the pipeline already holds a parsed IsoImage — split the open
+/// step from the WIM-XML walk so setup_wtg_boot can reuse its copy.
 pub fn wim_image_list(iso_path: &Path) -> Result<Vec<WimImage>> {
     let mut f = std::fs::File::open(iso_path)?;
     let iso = iso9660::parse_iso(&mut f)?;
-    let entry = find_windows_wim(&iso)
+    wim_editions_from_parsed(&mut f, &iso)
+}
+
+/// Edition list from an already-parsed ISO (seeks the open handle into the
+/// WIM's XML resource — consumes the caller's seek position).
+pub fn wim_editions_from_parsed(f: &mut std::fs::File, iso: &IsoImage) -> Result<Vec<WimImage>> {
+    let entry = find_windows_wim(iso)
         .ok_or_else(|| anyhow::anyhow!("no sources/install.wim in the ISO"))?;
     let base = entry.extent_lba * iso9660::SECTOR;
     // struct wim_header_disk (wimlib header.h): xml_data_reshdr at +0x48
@@ -2044,7 +2053,9 @@ impl Engine {
         self.apply_wim(&wim_path, index, &prep.part_dev, progress)?;
 
         // 5. boot files + unattend (both need the applied volume mounted)
-        let result = self.setup_wtg_boot(dev, &prep, image_path, progress);
+        // FIX(wtg-parse): hand the parsed ISO + open handle to the boot
+        // setup so it does not re-open and re-parse the image twice more
+        let result = self.setup_wtg_boot(dev, &prep, &mut iso_file, &iso, image_path, progress);
 
         // 6. cleanup mounts
         if mounted_iso {
@@ -2213,6 +2224,8 @@ impl Engine {
         &self,
         dev: &Device,
         prep: &PreppedPart,
+        iso_file: &mut std::fs::File,
+        iso: &IsoImage,
         image_path: &Path,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<()> {
@@ -2259,8 +2272,10 @@ impl Engine {
 
         let result = (|| -> Result<()> {
             let mnt_path = PathBuf::from(&mnt);
-            // edition name for the boot entry description (Rufus uses it)
-            let description = wim_image_list(image_path)
+            // edition name for the boot entry description (Rufus uses it).
+            // FIX(wtg-parse): reuse the parsed ISO + open handle instead of
+            // re-opening and re-parsing the image for a third time.
+            let description = wim_editions_from_parsed(iso_file, iso)
                 .ok()
                 .and_then(|list| {
                     let idx = self.options.wim_index.max(1);
@@ -2268,10 +2283,8 @@ impl Engine {
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Windows To Go".to_string());
-            // the ISO image (parsed once) supplies the real BCD store
-            let iso = std::fs::File::open(image_path)
-                .ok()
-                .and_then(|mut f| iso9660::parse_iso(&mut f).ok());
+            // FIX(wtg-parse): the BCD store lookup uses the caller's parsed
+            // ISO — previously a fourth File::open + full parse_iso
             let entry_guid = random_guid_string();
             let boot_dev = if gpt {
                 BcdDevice::Gpt {
@@ -2294,11 +2307,9 @@ impl Engine {
             // verified in QEMU) and retarget its "Windows Setup" osloader
             // entry at our Windows partition. Fallback: build one from scratch.
             let iso_bcd_path = if gpt {
-                iso.as_ref()
-                    .and_then(|iso| find_case_insensitive_path(iso, "efi/microsoft/boot/bcd"))
+                find_case_insensitive_path(iso, "efi/microsoft/boot/bcd")
             } else {
-                iso.as_ref()
-                    .and_then(|iso| find_case_insensitive_path(iso, "boot/bcd"))
+                find_case_insensitive_path(iso, "boot/bcd")
             };
             let make_bcd = |loader: &str| -> Result<Vec<u8>> {
                 let iso_bcd_path = iso_bcd_path.clone();
