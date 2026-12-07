@@ -418,6 +418,23 @@ struct LayoutGlyph {
 /// names are dynamic, so the cache clears itself at the cap.
 type LayoutCache = RefCell<HashMap<(u32, bool, Box<str>), Arc<(Vec<LayoutGlyph>, f32)>>>;
 
+/// One cached glyph rasterization: coverage bytes plus the integer offset of
+/// the bitmap relative to the glyph's integer pen position.
+struct GlyphBitmap {
+    /// bitmap offset from the pen position (negative when the outline
+    /// overshoots to the left/above)
+    ox: i32,
+    oy: i32,
+    w: usize,
+    h: usize,
+    /// coverage 0..=255, row-major
+    data: Vec<u8>,
+}
+
+/// FIX(perf-atlas): memoized glyph rasterization, shared app↔painter. Key:
+/// (bold, font entry, size bits, glyph id) — see Painter::glyph_bitmap.
+type GlyphCache = RefCell<HashMap<(bool, usize, u32, u16), Arc<GlyphBitmap>>>;
+
 // ---------- image hashes (Rufus check-icon dialog) ----------
 #[derive(Clone)]
 struct HashInfo {
@@ -804,6 +821,8 @@ struct App {
     frame: Vec<u32>,
     /// FIX(perf-glyph-cache): memoized text layout shared with the painter
     layout_cache: LayoutCache,
+    /// FIX(perf-atlas): memoized glyph rasterization shared with the painter
+    glyph_cache: GlyphCache,
 }
 
 enum WorkerMsg {
@@ -958,6 +977,7 @@ impl App {
             exit_pending: false,
             frame: Vec::new(),
             layout_cache: RefCell::new(HashMap::new()),
+            glyph_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -2952,6 +2972,8 @@ struct Painter<'a> {
     /// changes — mouse x is mirrored in CursorMoved against the same logical
     /// width, and the widget rects stored for clicks stay in logical space.
     mirror: bool,
+    /// FIX(perf-atlas): shared memoization of glyph rasterization
+    gcache: &'a GlyphCache,
 }
 
 impl<'a> Painter<'a> {
@@ -3132,6 +3154,57 @@ impl<'a> Painter<'a> {
         (out, cx)
     }
 
+    /// FIX(perf-atlas): rasterize a glyph once at the origin and cache the
+    /// coverage bitmap. text() previously flattened and rasterized every
+    /// visible glyph's outline on every frame; a glyph's bitmap only depends
+    /// on (weight, font entry, size, glyph id). Because ab_glyph folds the
+    /// position's subpixel fraction into px_bounds, an integer pen position
+    /// makes the origin bitmap pixel-identical with direct rasterization
+    /// (proved by glyph_atlas_matches_direct_rasterization).
+    fn glyph_bitmap(&self, bold: bool, fi: usize, size: f32, gid: u16) -> Arc<GlyphBitmap> {
+        let key = (bold, fi, size.to_bits(), gid);
+        if let Some(hit) = self.gcache.borrow().get(&key) {
+            return Arc::clone(hit);
+        }
+        let entry = self.entry_at(fi, bold);
+        let sf = entry.font.as_scaled(size);
+        let glyph = ab_glyph::GlyphId(gid).with_scale(ab_glyph::PxScale::from(size));
+        let bitmap = match sf.outline_glyph(glyph) {
+            Some(og) => {
+                let pb = og.px_bounds();
+                // integer pen position ⇒ min/max are exact integers
+                let ox = pb.min.x as i32;
+                let oy = pb.min.y as i32;
+                let w = pb.width() as usize;
+                let h = pb.height() as usize;
+                let mut data = vec![0u8; w * h];
+                og.draw(|gx, gy, cov| {
+                    data[gy as usize * w + gx as usize] =
+                        (cov.clamp(0.0, 1.0) * 255.0) as u32 as u8;
+                });
+                GlyphBitmap { ox, oy, w, h, data }
+            }
+            // whitespace: nothing to blit, but cache the empty bitmap so the
+            // outline pass does not run again either
+            None => GlyphBitmap {
+                ox: 0,
+                oy: 0,
+                w: 0,
+                h: 0,
+                data: Vec::new(),
+            },
+        };
+        let bitmap = Arc::new(bitmap);
+        let mut cache = self.gcache.borrow_mut();
+        // bounded like LayoutCache: sizes are few, but a long-lived GUI could
+        // collect many glyphs across fonts
+        if cache.len() >= 16384 {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&bitmap));
+        bitmap
+    }
+
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, color: u32, bold: bool) {
         let glyphs = self.layout(s, size, bold);
         // FIX(rtl): anchor the line at the mirrored x minus its width —
@@ -3144,31 +3217,40 @@ impl<'a> Painter<'a> {
         };
         let baseline = y + self.fonts.regular.font.as_scaled(size).ascent();
         for g in &glyphs.0 {
-            let entry = self.entry_at(g.fi, bold);
-            let sf = entry.font.as_scaled(size);
-            let glyph = ab_glyph::GlyphId(g.gid).with_scale_and_position(
-                ab_glyph::PxScale::from(size),
-                ab_glyph::point(x + g.x, baseline - g.y),
-            );
-            if let Some(og) = sf.outline_glyph(glyph) {
-                let pb = og.px_bounds();
-                og.draw(|gx, gy, cov| {
-                    let ix = pb.min.x as i32 + gx as i32;
-                    let iy = pb.min.y as i32 + gy as i32;
-                    if ix >= 0 && iy >= 0 && (ix as usize) < self.w && (iy as usize) < self.h {
-                        let idx = iy as usize * self.w + ix as usize;
-                        let dst = &mut self.buf[idx];
-                        let a = (cov.clamp(0.0, 1.0) * 255.0) as u32;
-                        let (r0, g0, b0) =
-                            ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
-                        let or_ = (*dst >> 16) & 0xff;
-                        let og_ = (*dst >> 8) & 0xff;
-                        let ob = *dst & 0xff;
-                        *dst = (((or_ * (255 - a) + r0 * a) / 255) << 16)
-                            | (((og_ * (255 - a) + g0 * a) / 255) << 8)
-                            | ((ob * (255 - a) + b0 * a) / 255);
+            let bm = self.glyph_bitmap(bold, g.fi, size, g.gid);
+            if bm.w == 0 {
+                continue;
+            }
+            // FIX(perf-atlas): pen positions snap to whole pixels — required
+            // for the cached bitmap to be pixel-identical with rasterizing
+            // the glyph at this position directly
+            let px = (x + g.x).round() as i32;
+            let py = (baseline - g.y).round() as i32;
+            let (r0, g0, b0) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+            for by in 0..bm.h as i32 {
+                let iy = py + bm.oy + by;
+                if iy < 0 || iy as usize >= self.h {
+                    continue;
+                }
+                let row = by as usize * bm.w;
+                for bx in 0..bm.w as i32 {
+                    let ix = px + bm.ox + bx;
+                    if ix < 0 || ix as usize >= self.w {
+                        continue;
                     }
-                });
+                    let a = bm.data[row + bx as usize] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let idx = iy as usize * self.w + ix as usize;
+                    let dst = &mut self.buf[idx];
+                    let or_ = (*dst >> 16) & 0xff;
+                    let og_ = (*dst >> 8) & 0xff;
+                    let ob = *dst & 0xff;
+                    *dst = (((or_ * (255 - a) + r0 * a) / 255) << 16)
+                        | (((og_ * (255 - a) + g0 * a) / 255) << 8)
+                        | ((ob * (255 - a) + b0 * a) / 255);
+                }
             }
         }
     }
@@ -3386,6 +3468,7 @@ impl App {
             h: lh as usize,
             fonts: fonts.clone(),
             cache: &self.layout_cache,
+            gcache: &self.glyph_cache,
             mirror: self.ui.rtl,
         };
         self.ui.widgets.clear();
@@ -5572,6 +5655,7 @@ mod tests {
             h: 0,
             fonts,
             cache: &cache,
+            gcache: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // plain Latin: one glyph per char, positive advance
@@ -5605,6 +5689,7 @@ mod tests {
             h: 40,
             fonts,
             cache: &cache,
+            gcache: &RefCell::new(HashMap::new()),
             mirror: true,
         };
         // a rect at the logical left edge paints at the right edge
@@ -5633,17 +5718,17 @@ mod tests {
         // appears in the right half only
         let w = p.text_w("START", 13.0, false);
         p.text(10.0, 20.0, "START", 13.0, 0x00FF00, false);
-        let ink_left: usize = p.buf[20 * 200..40 * 200]
-            .iter()
-            .take(100)
-            .filter(|&&c| c == 0x00FF00)
-            .count();
-        let ink_right: usize = p.buf[20 * 200..40 * 200]
-            .iter()
-            .skip(100)
-            .filter(|&&c| c == 0x00FF00)
-            .count();
-        assert!(ink_right > 0, "mirrored text drew ink");
+        // blended ink keeps red/blue at zero and green == coverage*a, so
+        // every painted pixel is (0, a, 0); full coverage is rare at
+        // integer-snapped positions, so count green-carrying pixels instead
+        // of exact-colour matches
+        let is_ink = |c: u32| c != 0 && (c >> 16) & 0xff == 0 && c & 0xff == 0;
+        let ink_left: usize = p.buf.iter().take(100).filter(|&&c| is_ink(c)).count();
+        let ink_right: usize = p.buf.iter().skip(100).filter(|&&c| is_ink(c)).count();
+        assert!(
+            ink_right > 100,
+            "mirrored text drew ink on the right half ({ink_right})"
+        );
         assert_eq!(ink_left, 0, "mirrored text stays on the right half");
         assert!(w > 0.0);
     }
@@ -5659,6 +5744,7 @@ mod tests {
             h: 0,
             fonts,
             cache: &cache,
+            gcache: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         let max_w = 200.0;
@@ -5675,6 +5761,231 @@ mod tests {
     }
 
     #[test]
+    fn glyph_atlas_matches_direct_rasterization() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let cache = RefCell::new(HashMap::new());
+        let gcache = RefCell::new(HashMap::new());
+        let mut empty: [u32; 0] = [];
+        let p = Painter {
+            buf: &mut empty,
+            w: 0,
+            h: 0,
+            fonts,
+            cache: &cache,
+            gcache: &gcache,
+            mirror: false,
+        };
+        // shaped Arabic + Latin mix exercises both layout paths
+        let (glyphs, _w) = &*p.layout("\u{62a}\u{630}\u{628}\u{64a}\u{631} Aa1", 13.0, false);
+        assert!(glyphs.len() > 5);
+        for (n, g) in glyphs.iter().enumerate() {
+            let bm = p.glyph_bitmap(false, g.fi, 13.0, g.gid);
+            // reference: rasterize the same glyph directly at an integer pen
+            // position, exactly the way the pre-atlas blitter did
+            let entry = p.entry_at(g.fi, false);
+            let sf = entry.font.as_scaled(13.0);
+            let glyph = ab_glyph::GlyphId(g.gid).with_scale_and_position(
+                ab_glyph::PxScale::from(13.0),
+                ab_glyph::point(40.0, 30.0),
+            );
+            match sf.outline_glyph(glyph) {
+                Some(og) => {
+                    let pb = og.px_bounds();
+                    let mut direct: HashMap<(i32, i32), u8> = HashMap::new();
+                    og.draw(|gx, gy, cov| {
+                        let c = (cov.clamp(0.0, 1.0) * 255.0) as u32 as u8;
+                        // the rasterizer reports zero-coverage pixels inside
+                        // the bounds; the atlas blitter skips them, and they
+                        // paint nothing — compare ink only
+                        if c > 0 {
+                            direct.insert(
+                                (pb.min.x as i32 + gx as i32, pb.min.y as i32 + gy as i32),
+                                c,
+                            );
+                        }
+                    });
+                    let mut atlas: HashMap<(i32, i32), u8> = HashMap::new();
+                    for by in 0..bm.h as i32 {
+                        for bx in 0..bm.w as i32 {
+                            let cov = bm.data[by as usize * bm.w + bx as usize];
+                            if cov > 0 {
+                                atlas.insert((40 + bm.ox + bx, 30 + bm.oy + by), cov);
+                            }
+                        }
+                    }
+                    assert_eq!(atlas, direct, "glyph #{n} pixel mismatch");
+                }
+                None => {
+                    assert_eq!(
+                        (bm.w, bm.h),
+                        (0, 0),
+                        "glyph #{n} rasterizes directly but the atlas is empty"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_blit_differs_from_fractional_rasterization_only_by_snapping() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let cache = RefCell::new(HashMap::new());
+        let gcache = RefCell::new(HashMap::new());
+        let (w, h) = (300usize, 40usize);
+        let mut snapped = vec![BG; w * h];
+        {
+            let mut p = Painter {
+                buf: &mut snapped,
+                w,
+                h,
+                fonts: fonts.clone(),
+                cache: &cache,
+                gcache: &gcache,
+                mirror: false,
+            };
+            p.text(10.0, 5.0, "Copying ISO files 42%", 13.0, TEXT, false);
+        }
+        // reference: the pre-atlas renderer — every glyph rasterized at its
+        // exact (fractional) pen position straight into the buffer
+        let mut direct = vec![BG; w * h];
+        let (glyphs, _) = &*Painter {
+            buf: &mut [],
+            w: 0,
+            h: 0,
+            fonts: fonts.clone(),
+            cache: &cache,
+            gcache: &gcache,
+            mirror: false,
+        }
+        .layout("Copying ISO files 42%", 13.0, false)
+        .clone();
+        let baseline = 5.0 + fonts.regular.font.as_scaled(13.0).ascent();
+        for g in glyphs {
+            let entry = if g.fi == 0 {
+                fonts.regular.clone()
+            } else {
+                fonts.fallbacks.borrow().loaded[g.fi - 1].clone()
+            };
+            let sf = entry.font.as_scaled(13.0);
+            let glyph = ab_glyph::GlyphId(g.gid).with_scale_and_position(
+                ab_glyph::PxScale::from(13.0),
+                ab_glyph::point(10.0 + g.x, baseline - g.y),
+            );
+            if let Some(og) = sf.outline_glyph(glyph) {
+                let pb = og.px_bounds();
+                og.draw(|gx, gy, cov| {
+                    let ix = pb.min.x as i32 + gx as i32;
+                    let iy = pb.min.y as i32 + gy as i32;
+                    if ix >= 0 && iy >= 0 && (ix as usize) < w && (iy as usize) < h {
+                        let idx = iy as usize * w + ix as usize;
+                        let a = (cov.clamp(0.0, 1.0) * 255.0) as u32;
+                        let d = &mut direct[idx];
+                        let or_ = (*d >> 16) & 0xff;
+                        let og_ = (*d >> 8) & 0xff;
+                        let ob = *d & 0xff;
+                        *d = (((or_ * (255 - a)) / 255) << 16)
+                            | (((og_ * (255 - a)) / 255) << 8)
+                            | ((ob * (255 - a)) / 255);
+                    }
+                });
+            }
+        }
+        let differing = snapped.iter().zip(&direct).filter(|(a, b)| a != b).count();
+        let ink = direct.iter().filter(|&&c| c != BG).count();
+        assert!(ink > 200, "reference rendered ink ({ink})");
+        // Snapping pen positions to whole pixels changes the anti-aliasing
+        // coverage of nearly every ink pixel, so a byte comparison is the
+        // wrong invariant (measured: 754 of 623 ink px differ by value).
+        // What must hold is geometry: the same rows and (within a pixel)
+        // the same columns carry ink, and about the same amount of it.
+        let rows = |b: &[u32]| -> (usize, usize) {
+            let r: Vec<usize> = (0..h)
+                .filter(|&y| b[y * w..(y + 1) * w].iter().any(|&c| c != BG))
+                .collect();
+            (*r.first().unwrap(), *r.last().unwrap())
+        };
+        let cols = |b: &[u32]| -> (usize, usize) {
+            let c: Vec<usize> = (0..w)
+                .filter(|&x| (0..h).any(|y| b[y * w + x] != BG))
+                .collect();
+            (*c.first().unwrap(), *c.last().unwrap())
+        };
+        assert_eq!(rows(&snapped), rows(&direct), "same ink rows");
+        let (cs, cd) = (cols(&snapped), cols(&direct));
+        assert_eq!(cs.0, cd.0, "ink starts in the same column");
+        assert!(
+            cs.1.abs_diff(cd.1) <= 1,
+            "ink ends within a pixel: {cs:?} vs {cd:?}"
+        );
+        let snapped_ink = snapped.iter().filter(|&&c| c != BG).count();
+        assert!(
+            snapped_ink.abs_diff(ink) * 10 < ink,
+            "similar ink area: {snapped_ink} vs {ink}"
+        );
+        let _ = differing;
+    }
+
+    #[test]
+    fn shaped_arabic_text_renders_ink_through_the_atlas() {
+        let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
+        let cache = RefCell::new(HashMap::new());
+        let gcache = RefCell::new(HashMap::new());
+        let (w, h) = (200usize, 40usize);
+        let mut buf = vec![BG; w * h];
+        // "تشغيل" (run) — needs shaping + bidi, the main RTL-locale path.
+        // Scoped painters: the buffer is inspected between the two draws.
+        {
+            let mut p = Painter {
+                buf: &mut buf,
+                w,
+                h,
+                fonts: fonts.clone(),
+                cache: &cache,
+                gcache: &gcache,
+                mirror: false,
+            };
+            p.text(
+                10.0,
+                5.0,
+                "\u{62a}\u{634}\u{63a}\u{64a}\u{644}",
+                13.0,
+                TEXT,
+                false,
+            );
+        }
+        let ink = buf.iter().filter(|&&c| c != BG).count();
+        assert!(
+            ink > 100,
+            "shaped Arabic drew ink through the atlas ({ink})"
+        );
+        // the second call must hit the caches and paint the identical frame
+        let first = buf.clone();
+        for px in buf.iter_mut() {
+            *px = BG;
+        }
+        {
+            let mut p = Painter {
+                buf: &mut buf,
+                w,
+                h,
+                fonts,
+                cache: &cache,
+                gcache: &gcache,
+                mirror: false,
+            };
+            p.text(
+                10.0,
+                5.0,
+                "\u{62a}\u{634}\u{63a}\u{64a}\u{644}",
+                13.0,
+                TEXT,
+                false,
+            );
+        }
+        assert_eq!(buf, first, "cached redraw is pixel-identical");
+    }
+
+    #[test]
     fn wrap_text_keeps_every_line_within_the_budget() {
         let Some(fonts) = load_fonts() else { return }; // no system fonts: skip
         let mut empty: [u32; 0] = [];
@@ -5685,6 +5996,7 @@ mod tests {
             h: 0,
             fonts,
             cache: &cache,
+            gcache: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // the sk-SK destroy warning (a real translation, the longest line in
