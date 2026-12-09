@@ -40,6 +40,9 @@ jobs:
       - name: Tests (no root needed)
         run: cargo test
 
+      - name: Check documentation
+        run: ./scripts/check-docs.sh
+
   audit:
     runs-on: ubuntu-latest
     continue-on-error: true

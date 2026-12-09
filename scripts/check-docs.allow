@@ -1,0 +1,4 @@
+# Legitimate technical uses that collide with forbidden documentation terms.
+# One Python regex per line; matched text is allowed only for that pattern.
+\bGPT\b
+\bgpt\b
