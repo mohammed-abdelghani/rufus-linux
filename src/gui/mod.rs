@@ -4083,10 +4083,16 @@ impl App {
         // the selected device (falls back to the Rufus default), with the
         // "%s (Default)" + "bytes" msgids for the "(Default)" suffix
         let cluster_text = match self.ui.devices.get(self.ui.sel_dev) {
-            Some(d) => match crate::fat32::compute_params(d.size.saturating_sub(2048 * 512), 512) {
-                Ok(prm) => Self::cluster_display(lang, (prm.sectors_per_cluster as usize) * 512),
-                Err(_) => Self::cluster_display(lang, 4096),
-            },
+            Some(d) => {
+                let bps = d.sector_size.clamp(512, 4096) as u32;
+                match crate::fat32::compute_params(d.size.saturating_sub(1024 * 1024), bps) {
+                    Ok(prm) => Self::cluster_display(
+                        lang,
+                        (prm.sectors_per_cluster as usize) * bps as usize,
+                    ),
+                    Err(_) => Self::cluster_display(lang, 4096),
+                }
+            }
             None => Self::cluster_display(lang, 4096),
         };
         Self::draw_combo(

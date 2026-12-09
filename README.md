@@ -175,7 +175,7 @@ See [CLI reference](docs/07-cli-reference.md) for the full command surface.
 ## Known limitations
 
 - The GUI requires X11 or XWayland; there is no native Wayland backend.
-- Partitioned write modes are implemented for 512-byte-sector devices; raw/DD mode supports the raw path for other images.
+- Partitioned write modes support 512-byte- and 4096-byte-sector (4Kn) devices; on 4Kn media BIOS boot is unavailable, so boot files are UEFI-only (raw/DD mode works regardless).
 - NTFS, exFAT, persistence, Windows To Go, WIM splitting, and TPM bypass features depend on external helpers.
 - Physical write and boot behavior still requires validation on disposable hardware.
 - The RPM release metadata currently declares `GPLv3+` while the crate and license file declare GPL-3.0-only; see [Licensing](docs/10-licensing.md).

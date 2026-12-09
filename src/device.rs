@@ -20,6 +20,8 @@ pub struct Device {
     pub bus: String,
     /// transport from /sys/block/X/device (e.g. "usb")
     pub tran: String,
+    /// logical sector size in bytes (512, or 4096 on 4Kn devices)
+    pub sector_size: u64,
 }
 
 impl Device {
@@ -163,6 +165,11 @@ pub fn list_devices(filter: DevFilter) -> Vec<Device> {
         if size == 0 {
             continue;
         }
+        // /sys/block/X/queue/logical_block_size reports the device's logical
+        // sector size (4096 on 4Kn media); absent on some virtual devices
+        let sector_size = read_trim(&dev_path.join("queue/logical_block_size"))
+            .parse::<u64>()
+            .unwrap_or(512);
         // model/vendor/serial live on the device dir
         let model = read_trim(&devdir.join("model"));
         let vendor = read_trim(&devdir.join("vendor"));
@@ -177,6 +184,7 @@ pub fn list_devices(filter: DevFilter) -> Vec<Device> {
             removable,
             bus: bus.clone(),
             tran: bus,
+            sector_size,
         });
     }
     // USB/removable devices first, then by name (ascending)

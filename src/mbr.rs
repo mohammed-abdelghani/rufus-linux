@@ -1,7 +1,5 @@
 //! MBR partition table read/write.
 
-use crate::disk::SECTOR;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub enum FsType {
@@ -56,8 +54,10 @@ pub struct Partition {
 }
 
 impl Partition {
-    pub fn size_bytes(&self) -> u64 {
-        self.sectors * SECTOR
+    /// Partition size in bytes — `sectors` is counted in the device's
+    /// logical sector size, so callers must multiply by that, not 512.
+    pub fn size_bytes(&self, sector_size: u64) -> u64 {
+        self.sectors * sector_size
     }
 }
 

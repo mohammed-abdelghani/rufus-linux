@@ -75,7 +75,7 @@ pub enum BcdDevice {
     Boot,
     Mbr {
         disk_signature: u32,
-        /// partition start offset in BYTES (LBA × 512)
+        /// partition start offset in BYTES (LBA × sector size)
         partition_offset: u64,
     },
     Gpt {
