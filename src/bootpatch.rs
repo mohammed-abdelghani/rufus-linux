@@ -385,15 +385,15 @@ mod tests {
     #[test]
     fn blank_adv_structure() {
         let adv = blank_adv();
-        for half in adv.chunks_exact(512) {
+        for half in adv.as_chunks::<512>().0 {
             assert_eq!(
                 u32::from_le_bytes(half[0..4].try_into().unwrap()),
                 0x5A2D_2FA5
             );
             // checksum balance: dword[4] + sum(dwords 8..508) == 0xA3041767
             let mut sum = u32::from_le_bytes(half[4..8].try_into().unwrap());
-            for d in half[8..508].chunks_exact(4) {
-                sum = sum.wrapping_add(u32::from_le_bytes(d.try_into().unwrap()));
+            for d in half[8..508].as_chunks::<4>().0 {
+                sum = sum.wrapping_add(u32::from_le_bytes(*d));
             }
             assert_eq!(sum, 0xA304_1767);
             assert_eq!(
@@ -441,8 +441,8 @@ mod tests {
         let cs = 0x18 + PA_CHECKSUM; // magic sits at 0x18 in our assets
         let mut sum = 0u32;
         let domain = raw_len & !3;
-        for (i, chunk) in file[..domain].chunks_exact(4).enumerate() {
-            let mut v = u32::from_le_bytes(chunk.try_into().unwrap());
+        for (i, chunk) in file[..domain].as_chunks::<4>().0.iter().enumerate() {
+            let mut v = u32::from_le_bytes(*chunk);
             if i * 4 == cs {
                 v = 0; // the field is zeroed before the installer sums
             }

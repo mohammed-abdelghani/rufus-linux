@@ -287,21 +287,21 @@ mod tests {
 
     #[test]
     fn all_tables_are_wellformed() {
-        for i in 1..LANGS.len() {
+        for (i, lang) in LANGS.iter().enumerate().skip(1) {
             let t = table(i);
-            assert!(!t.is_empty(), "{} has an empty table", LANGS[i].code);
+            assert!(!t.is_empty(), "{} has an empty table", lang.code);
             for (k, v) in t {
                 assert!(
                     !k.is_empty() && !v.is_empty(),
                     "{}: empty entry",
-                    LANGS[i].code
+                    lang.code
                 );
             }
             // keys are unique (binary-searchable later if needed)
             let mut ks: Vec<&str> = t.iter().map(|(k, _)| *k).collect();
             ks.sort_unstable();
             ks.dedup();
-            assert_eq!(ks.len(), t.len(), "{}: duplicate keys", LANGS[i].code);
+            assert_eq!(ks.len(), t.len(), "{}: duplicate keys", lang.code);
         }
     }
 

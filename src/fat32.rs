@@ -858,7 +858,7 @@ mod tests {
     fn lfn_units(name: &str) -> Vec<Vec<u16>> {
         let mut units: Vec<u16> = name.encode_utf16().collect();
         units.push(0x0000);
-        while units.len() % 13 != 0 {
+        while !units.len().is_multiple_of(13) {
             units.push(0xFFFF);
         }
         units.chunks(13).map(|c| c.to_vec()).collect()

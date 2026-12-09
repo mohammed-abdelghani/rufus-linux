@@ -469,7 +469,7 @@ mod tests {
         ];
         let su: Vec<u8> = su
             .into_iter()
-            .chain(std::iter::repeat(0u8).take(40))
+            .chain(std::iter::repeat_n(0u8, 40))
             .collect();
         assert_eq!(rock_ridge_name(&su).as_deref(), Some("boot"));
     }
@@ -480,7 +480,7 @@ mod tests {
         let su = vec![b'P', b'X', 36u8, 1];
         let su = su
             .into_iter()
-            .chain(std::iter::repeat(0u8).take(32))
+            .chain(std::iter::repeat_n(0u8, 32))
             .collect::<Vec<u8>>();
         assert_eq!(rock_ridge_name(&su), None);
         assert_eq!(rock_ridge_name(&[]), None);

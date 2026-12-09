@@ -339,7 +339,7 @@ mod tests {
             "efi_only":false,"verify":false,"quick":true,"last_device":""}"#;
         let back: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(back.persist_gb, 0);
-        assert_eq!(back.list_usb_hdd, true);
+        assert!(back.list_usb_hdd);
         assert_eq!(back.recent_images.len(), 0);
     }
 

@@ -3774,8 +3774,10 @@ mod mbr_id_tests {
         let inf = std::fs::read(dir.join("autorun.inf")).unwrap();
         assert_eq!(&inf[..2], &[0xFF, 0xFE]); // BOM
         let text: String = inf[2..]
-            .chunks_exact(2)
-            .map(|c| char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| char::from_u32(u16::from_le_bytes(*c) as u32).unwrap())
             .collect();
         assert!(text.contains("[autorun]"), "{text:?}");
         assert!(text.contains("icon  = autorun.ico"), "{text:?}");

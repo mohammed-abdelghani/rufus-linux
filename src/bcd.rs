@@ -1093,8 +1093,8 @@ mod tests {
 
     fn parse_string16(data: &[u8]) -> String {
         let mut s = String::new();
-        for c in data.chunks_exact(2) {
-            let u = u16::from_le_bytes([c[0], c[1]]);
+        for c in data.as_chunks::<2>().0 {
+            let u = u16::from_le_bytes(*c);
             if u == 0 {
                 break;
             }
