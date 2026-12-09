@@ -1,427 +1,209 @@
-<div align="center">
-
 # rufus-linux
 
-**Rufus, rebuilt from scratch in Rust — for Linux.**
-
-Create bootable USB drives from ISO images with the same dialog, the same modes
-and the same knobs as [Rufus](https://github.com/pbatard/rufus) — natively on Linux,
-in a single 9 MB binary. No GTK. No Qt. No Electron.
+Linux command-line and desktop application for creating bootable USB drives from ISO and image files.
 
 [![CI](https://github.com/mohammed-abdelghani/rufus-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/mohammed-abdelghani/rufus-linux/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/mohammed-abdelghani/rufus-linux?color=blue&label=release)](https://github.com/mohammed-abdelghani/rufus-linux/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux-black?logo=linux&logoColor=white)](#installation)
-[![Language](https://img.shields.io/badge/written%20in-Rust-000?logo=rust&logoColor=white&color=orange)](#development)
-[![UI languages](https://img.shields.io/badge/UI%20languages-38-blueviolet)](#localization)
 
-<br>
+## Overview
 
-<img src="assets/screenshot-main.png" alt="rufus-linux main window — the Rufus dialog on Linux" width="620">
+rufus-linux implements a Rufus-style write workflow on Linux: select a USB device, select an image, choose a partition scheme and filesystem, then write a bootable or non-bootable drive. It supports ISO contents mode, raw image writes, FreeDOS media, Windows To Go, optional persistence partitions, official ISO downloads in the GUI, and a multilingual interface.
 
-<br>
+The project is intended for users who need to create installation or recovery media on Linux. It is not a general partition manager and does not provide data recovery. It is an independent project and is not affiliated with or endorsed by the Rufus project.
 
-`rufus-linux gui` — the Rufus dialog, pixel-for-pixel in spirit, on Linux
+## Project status and verification
 
-</div>
+The repository is a single Rust crate; the package version is defined in `Cargo.toml` and reported by `--version`. The current documentation records the state verified in this repository: source build, formatting, clippy, unit tests, license check, CLI inspection commands, ISO parsing, FAT32 file formatting, BCD generation, and GUI process launch under X11.
 
-rufus-linux is an independent, from-scratch project. It is not affiliated
-with, endorsed by, or produced by the Rufus project or Pete Batard.
-
-**Name:** this project's repository is
-<https://github.com/mohammed-abdelghani/rufus-linux>. The upstream
-[Rufus](https://github.com/pbatard/rufus) it takes its name and workflow from
-is a Windows application.
-
----
-
-## Why
-
-Every Linux user knows the pain: Rufus is the best USB-imaging tool ever made — and
-it only runs on Windows. The Linux alternatives each cover a slice of the job:
-
-- **balenaEtcher** flashes raw images — it does not lay out a proper partitioned,
-  file-copied Windows/Linux install stick.
-- **WoeUSB-ng** handles one thing: a subset of Windows ISOs.
-- **Ventoy** takes over your drive with its own bootloader and menu — great for
-  multiboot, but it is not a classic installer stick.
-
-**rufus-linux** ports the entire Rufus workflow to Linux: the write modes, the
-partition layouts, the Windows To Go engine, the hidden settings, the bad-block
-tester, even the 38-language interface — implemented from scratch in safe Rust
-over sysfs and raw block devices, with a self-contained GUI that renders its own
-Win32-style theme.
-
-- **Rufus dialog parity** — device combo, boot selection, image options, partition
-  scheme, advanced drive properties, format options, the destroy-confirmation and
-  the green READY bar
-- **Windows To Go on Linux** — applies a Windows edition to an NTFS volume with
-  Rufus's exact GPT/MBR boot layout, BCD stores and SanPolicy 4
-- **Official ISO downloads in-app** — Windows 11/10 straight from Microsoft (Fido
-  parity) plus 8 major Linux distros, with SHA-256 verification
-- **38-language UI** — real OpenType shaping and bidi reordering (Arabic, Hebrew,
-  Thai, CJK, Indic…)
-- **Battle-tested internals** — 128 unit tests, zero clippy warnings, CI on every push
-- **Tiny and self-contained** — one 9 MB binary; the only GUI stack is `winit` +
-  `softbuffer`
-
-> [!IMPORTANT]
-> Writing to a block device is destructive by definition. rufus-linux refuses to
-> touch the device hosting your root filesystem and asks for confirmation before
-> every write — but always double-check the selected device.
-
----
-
-## Contents
-
-- [Why](#why)
-- [Features](#features)
-- [Installation](#installation)
-- [Requirements](#requirements)
-- [Usage](#usage)
-- [How it compares](#how-it-compares)
-- [Localization](#localization)
-- [Roadmap](#roadmap)
-- [FAQ / Troubleshooting](#faq--troubleshooting)
-- [Development](#development)
-- [Acknowledgements](#acknowledgements)
-- [License](#license)
-
----
+Physical block-device writes, real USB boot tests, Windows installation, Windows To Go boot, hardware bad-blocks testing, and live network downloads were not executed in this documentation pass. See [Validation on real environments](docs/validation-on-real-environments.md) for the checks that require disposable hardware or virtual machines.
 
 ## Features
 
-### Write modes
+- ISO contents mode with MBR or GUID Partition Table (GPT), FAT32/NTFS/exFAT targets, boot-file installation, and optional SHA-256 verification.
+- Raw image mode for `.img`, `.bin`, and gzip-compressed images.
+- Non-bootable formatting, FreeDOS media, and Windows To Go pipelines.
+- Optional Linux persistence partition, UEFI:NTFS trailing partition, old-BIOS fixes, Rufus MBR selection, and BIOS disk-ID options.
+- GUI with device selection, image selection, download dialog, progress, cancellation, settings, log panel, and locale selection.
+- CLI commands for device listing, image inspection, partition-table inspection, FAT32 file formatting, and BCD generation.
 
-The same five modes as Rufus's *Boot selection* + *Image option* combos:
+Detailed behavior is documented in [Usage](docs/05-usage.md), [CLI reference](docs/07-cli-reference.md), and [Components](docs/02-components.md).
 
-| Mode | What it does |
-|---|---|
-| **Disk or ISO image** *(default)* | MBR or GPT partition table → FAT32 → copies the ISO9660 tree (Rock Ridge names preserved) → boot files. `install.wim` > 4 GiB is split automatically via `wimlib-imagex` to satisfy FAT32's limit |
-| **Raw image (DD)** | Byte-for-byte write for `.img` and non-ISO images, with on-the-fly gzip decompression for `.img.gz` |
-| **Non bootable** | Wipe + partition + format only — no image required |
-| **FreeDOS** | FAT32 volume with the FreeDOS boot files and the ms-sys DOS boot record — exactly like Rufus |
-| **Windows To Go** | Applies a selected Windows *edition* from the WIM onto NTFS with `wimlib-imagex`, then lays out the drive exactly like Rufus: GPT = 260 MB ESP + 128 MB MSR + NTFS with `bootmgfw.efi` + retargeted BCD; MBR = `bootmgr`/`\Boot\BCD` for BIOS **and** `\EFI\Boot\bootx64.efi` for UEFI (via the trailing `uefi-ntfs` partition — Rufus's `bcdboot /f ALL` parity). Includes the Rufus-parity *Version selection* dialog and the removable-media warning (MSG_098) |
+## Architecture
 
-### Windows installation extras
+```text
++------------------+        +------------------+
+| CLI (clap)       |        | GUI (winit/X11)  |
+| main.rs          |        | gui/mod.rs       |
++--------+---------+        +--------+---------+
+         |                           |
+         | parsed Options            | worker thread
+         v                           v
++--------------------------------------------------+
+| Engine (engine.rs)                               |
+| device checks -> partition table -> filesystem   |
+| -> mount -> copy/format -> boot files -> verify  |
++--------------------------------------------------+
+| disk.rs mbr.rs gpt.rs fat32.rs iso9660.rs        |
+| bootpatch.rs bcd.rs device.rs download.rs        |
++--------------------------------------------------+
+```
 
-- **Windows User Experience dialog** — before writing a Windows ISO, START opens
-  Rufus's customization panel: TPM / Secure Boot / RAM check bypass (LabConfig keys
-  injected into `boot.wim`), online-account bypass, data-collection opt-out, a local
-  account named after the current user, regional options from the session locale,
-  and *Prevent Windows To Go from accessing internal disks* (SanPolicy 4) — all
-  applied through a generated `unattend.xml` in `\Windows\Panther`.
-- **Rufus-style suggestions** — ISOs with a > 4 GiB `install.wim` switch to NTFS
-  automatically; UEFI-only ISOs enable UEFI-only targeting.
-- **UEFI:NTFS** — for NTFS/exFAT targets a trailing partition carries the embedded
-  `uefi-ntfs.img` UEFI driver so firmware can read the volume.
-- **Use Rufus MBR with BIOS ID** — the "AKEO" MBR vs. the Windows 7 MBR, plus the
-  disk-ID masquerade (0x81–0x87) for old BIOSes, with Rufus's auto-checking rules.
-- **Add fixes for old BIOSes** — the extra 0xEA compatibility partition at the end
-  of the disk, and track-aligned first partitions on MBR.
-- **Extended label & icon** — `autorun.inf` (UTF-16 LE) + `autorun.ico` so long
-  volume labels and drive icons show up in file managers.
+The CLI and GUI both call the same write engine. The engine handles device checks, partitioning, formatting, mounting, file copying, boot installation, and optional verification. Format-specific parsers and boot patchers remain separate modules so they can be unit tested without devices.
 
-### ISO downloads
+## Verified environments
 
-The split-SELECT dropdown opens Rufus 4.6's download flow:
-
-- **Windows 11 / 10** straight from Microsoft's official software-download servers —
-  the same request chain as Rufus's Fido script (release → edition → language →
-  architecture, system language and x64 preselected).
-- **Linux distros**: Ubuntu, Debian, Fedora, Linux Mint, Arch Linux,
-  openSUSE Tumbleweed, Pop!_OS, Alpine Linux — filenames are resolved at download
-  time from each distro's published checksum files, so point releases never break
-  the catalog.
-- Progress bar, STOP button, SHA-256 verification, auto-select on finish.
-
-### Safety
-
-Writing to a drive erases everything on it. rufus-linux confirms before every
-write and refuses the device hosting the running root filesystem unless
-`--force` is used — always double-check the selected device.
-
-- Confirms before every write; **STOP** button cancels a write mid-flight.
-- Refuses to touch the device that hosts the running root filesystem
-  (overridable with `--force`).
-- Optional `--verify`: full SHA-256 comparison of every copied file.
-- **Bad-blocks check** — faithful port of Rufus's `badblocks.c`: 1/2/4 passes with
-  the original SLC/MLC/TLC pattern sets, aborts after 256 bad blocks.
-
-### Under the hood
-
-- Native **FAT32 formatter** (no `mkfs.vfat`), incl. 4Kn devices for raw writes;
-  NTFS/exFAT via `mkfs.ntfs`/`mkfs.exfat`.
-- **MBR + GPT** written in-process with random disk signatures.
-- ISO9660 parser with **Rock Ridge (SUSP)** and **El Torito** catalog detection.
-- **Native syslinux installer** — embedded `ldlinux` v6 loader + VBR template,
-  patched in place after the FAT walk; GRUB2 ISOs get `core.img` blocklists
-  patched instead of a raw write.
-- **Image hashes** — MD5/SHA1/SHA256 computed in the background (SHA-512 via Alt-H).
-- **Settings dialog** — Rufus's hidden settings ported and persisted
-  (`~/.config/rufus-linux/settings.json`): extra hashes, Rufus MBR, large FAT32
-  (> 32 GiB), preserve timestamps, persistent log, USB enumeration debug — each
-  with its original magic key (**Alt-H**, **Alt-A**, **Alt-L**, **Alt-T**,
-  **Alt-.**, **Ctrl-P**).
-- **Inline log panel** (Ctrl-L) with Clear / Save / Close, session log written to
-  `~/.config/rufus-linux/rufus.log`, level colors matching the original.
-- **Linux persistence** — casper-rw partition size configurable for Ubuntu-family ISOs.
-- Detects USB, **NVMe** (`nvme0n1`) and **MMC/SD** (`mmcblk0`) devices via sysfs,
-  with correct per-type partition naming.
-
----
-
-## Installation
-
-### From a release (prebuilt)
-
-Every release ships CI-built packages for **x86_64, i686 (32-bit x86), ARMv7 and
-ARM64**, with a `SHA256SUMS.txt` covering all files:
-
-| Package | Fits | Architectures |
+| Platform | Build or package path | Verification |
 |---|---|---|
-| `.tar.gz` | any Linux — extract and run | x86_64, i686, armv7, aarch64 |
-| `.deb` | Debian, Ubuntu, Mint, Pop!_OS… | amd64, i386, arm64, armhf |
-| `.rpm` | Fedora, RHEL, openSUSE, Mageia… | x86_64, i686, aarch64, armv7hl |
+| x86_64 Linux | `ubuntu-latest` CI build/test; native release package | CI formatting, build, clippy, tests; local release build and CLI checks passed |
+| i686 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
+| ARMv7 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
+| ARM64 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
+| Wayland session | GUI under XWayland | Documented requirement; GUI launch verified under the session X11 display |
+
+CI is defined in `.github/workflows/ci.yml`; release packaging is defined in `.github/workflows/release.yml`.
+
+## Quick start
+
+### Requirements
+
+- Linux with X11 for the GUI.
+- Rust stable and X11 development libraries for source builds.
+- Root privileges or `pkexec` for write operations.
+- Optional helpers for selected features: `mkfs.ntfs`, `mkfs.exfat`, `mkfs.ext4`, `wimlib-imagex`, `ntfs-3g`, `chntpw`, `curl`, and a desktop file picker.
+
+### Install
+
+Build from source:
 
 ```sh
-# tarball
-tar xzf rufus-linux-v0.1.0-x86_64.tar.gz
-sudo ./rufus-linux
-
-# deb
-sudo apt install ./rufus-linux_0.1.0-5_amd64.deb
-
-# rpm
-sudo dnf install ./rufus-linux-0.1.0-5.x86_64.rpm    # or zypper in
+cargo build --locked --release
+./target/release/rufus-linux --version
 ```
 
-The prebuilt binaries need **glibc ≥ 2.34** (Ubuntu 22.04+, Debian 12+, Fedora 36+,
-Raspberry Pi OS Bookworm, Arch, openSUSE Tumbleweed…) and X11 — on Wayland
-sessions they run under XWayland like most desktop apps.
+Expected result: the command prints the package name and version.
 
-At runtime, writes need root or `pkexec` (the GUI relaunches itself through
-`pkexec` automatically).
+Prebuilt release packages are produced by the release workflow as tarballs, Debian packages, and RPM packages for the supported Linux targets. See [Building and running](docs/03-building-and-running.md).
 
-Optional runtime helpers: `wimlib-imagex` (Windows `install.wim` > 4 GiB /
-Windows To Go), `mkfs.ntfs` + `mkfs.exfat` (NTFS/exFAT targets), `zenity`
-(file picker), `curl` (ISO downloads — present on essentially every distro).
+### Run
 
-### From source
+List devices:
 
 ```sh
-# Debian/Ubuntu
-sudo apt install build-essential pkg-config libx11-dev libx11-xcb-dev
-# Fedora
-sudo dnf install gcc pkgconf-devel libX11-devel libX11-xcb-devel
-
-cargo install --locked --path .
-# or: cargo build --locked --release  → target/release/rufus-linux
+./target/release/rufus-linux list
+./target/release/rufus-linux list --all
 ```
 
-No C/C++ GUI libraries, no interpretive runtime, no vendored tree — the toolchain
-plus X11 headers is all it needs.
+Inspect an image:
 
----
+```sh
+./target/release/rufus-linux iso-info /path/to/image.iso
+```
 
-## Requirements
+Launch the GUI:
 
-- **Linux with X11.** On Wayland sessions the GUI runs under XWayland like most
-  desktop apps; a native Wayland backend is planned, not shipped.
-- **glibc ≥ 2.34** for the prebuilt packages (see Installation).
-- **Root or `pkexec` for writes** — writing to block devices needs elevated
-  privileges; the GUI relaunches itself through `pkexec` automatically, and the
-  CLI examples use `sudo`.
-- **Optional runtime helpers:** `wimlib-imagex` (Windows `install.wim` > 4 GiB /
-  Windows To Go), `mkfs.ntfs` + `mkfs.exfat` (NTFS/exFAT targets), `zenity`
-  (file picker), `curl` (ISO downloads).
+```sh
+./target/release/rufus-linux gui
+```
 
----
+### Test
+
+```sh
+cargo fmt --check
+cargo clippy -- -D warnings
+cargo test
+cargo deny check licenses
+./scripts/check-docs.sh
+```
+
+Expected result: all commands exit successfully. The unit tests do not require root or real block devices.
+
+## Repository layout
+
+```text
+.
+├── src/                  Rust source and tests
+│   ├── gui/              graphical interface
+│   └── locale/           generated localization tables
+├── assets/               bundled boot assets and icons
+├── packaging/            desktop entry, icon, AppStream metadata
+├── docs/                 project documentation
+├── scripts/              repository checks
+├── .github/              CI, release workflow, issue templates
+├── Cargo.toml            package metadata and dependencies
+├── Cargo.lock            locked dependency graph
+├── deny.toml             cargo-deny license allow-list
+├── LICENSE               GPL-3.0-only text
+├── README.md             project overview and documentation index
+├── CONTRIBUTING.md       contribution rules
+├── SECURITY.md           vulnerability reporting policy
+├── ASSETS.md             third-party asset provenance
+└── CHANGELOG.md          release history
+```
+
+Generated build output is under `target/`; vendored dependency material is under `vendor/`.
 
 ## Usage
 
-### GUI
+Use the CLI for scripting and inspection, or the GUI for interactive media creation. Write commands are destructive and require confirmation unless `-y/--yes` is supplied. The engine refuses devices that host the running root filesystem unless `--force` is used.
 
-```sh
-sudo rufus-linux                # the Rufus dialog
-sudo rufus-linux gui --locale ar-SA   # force a locale
-```
+Start with [Usage](docs/05-usage.md) for workflows, [Configuration reference](docs/06-configuration-reference.md) for options and settings, and [Security model](docs/08-security-model.md) for safety controls.
 
-Pick a device, pick an ISO (or the *Download* entry), pick a partition scheme, press
-**START**. Advanced drive properties (file system, cluster size, volume label,
-bad blocks, persistence) unfold exactly where Rufus puts them.
+## Interfaces and tools
 
-### CLI
-
-```sh
-sudo rufus-linux list --all                     # list devices (incl. non-USB)
-sudo rufus-linux iso-info ubuntu.iso            # inspect an image
-sudo rufus-linux disk-info /dev/sdb             # read-only table inspect
-sudo rufus-linux write /dev/sdb ubuntu.iso --label UBUNTU
-sudo rufus-linux write /dev/sdb image.img       # raw DD mode
-sudo rufus-linux write /dev/sdb image.img.gz    # raw, gzip-decompressed
-sudo rufus-linux write /dev/sdb win.iso --gpt --verify
-sudo rufus-linux write /dev/sdb win.iso --old-bios-fixes --badblocks 1
-sudo rufus-linux write /dev/sdb win.iso --fs ntfs --image-option wtg   # Windows To Go
-sudo rufus-linux write /dev/sdb ubuntu.iso --persistent 1024
-sudo rufus-linux write /dev/sdb --mode freedos --yes
-```
-
-<details>
-<summary><strong>All write flags</strong></summary>
-
-| Flag | Meaning |
+| Interface | Purpose |
 |---|---|
-| `--label <NAME>` | Volume label |
-| `--gpt` | GPT partition scheme (default MBR) |
-| `--efi-only` | Target UEFI systems only |
-| `--fs <fat32\|ntfs\|exfat>` | File system |
-| `--mode <iso\|raw\|non-bootable\|freedos>` | Write mode |
-| `--image-option <install\|wtg>` | Windows: standard install or Windows To Go |
-| `--persistent <MB>` | casper-rw persistence partition |
-| `--verify` | SHA-256 verify every copied file |
-| `--badblocks <0-4>` | Destructive bad-blocks test passes |
-| `--old-bios-fixes` | BIOS-compatibility partition + track alignment |
-| `--no-rufus-mbr` | Windows 7 MBR instead of the Rufus MBR |
-| `--disk-id <0x80-0x87>` | BIOS disk-ID masquerade |
-| `--no-autorun` | Skip `autorun.inf`/icon creation |
-| `--yes` | Skip the y/N confirmation |
-| `--force` | Override the system-disk refusal |
+| `rufus-linux list` | list USB/removable or all block devices |
+| `rufus-linux write` | write ISO contents, raw image, non-bootable format, FreeDOS, or Windows To Go |
+| `rufus-linux iso-info` | inspect ISO9660 metadata |
+| `rufus-linux disk-info` | inspect MBR/GPT partition tables read-only |
+| `rufus-linux gui` | launch the graphical interface |
+| `rufus-linux fmt-file` | debug FAT32 file formatter |
+| `rufus-linux bcd-gen` | debug BCD store generator |
 
-</details>
+See [CLI reference](docs/07-cli-reference.md) for the full command surface.
 
----
+## Known limitations
 
-## How it compares
+- The GUI requires X11 or XWayland; there is no native Wayland backend.
+- Partitioned write modes are implemented for 512-byte-sector devices; raw/DD mode supports the raw path for other images.
+- NTFS, exFAT, persistence, Windows To Go, WIM splitting, and TPM bypass features depend on external helpers.
+- Physical write and boot behavior still requires validation on disposable hardware.
+- The RPM release metadata currently declares `GPLv3+` while the crate and license file declare GPL-3.0-only; see [Licensing](docs/10-licensing.md).
 
-| Feature | **rufus-linux** | Rufus | balenaEtcher | WoeUSB-ng | Ventoy |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Runs on Linux | Yes | No (Windows only) | Yes | Yes | Yes |
-| Partitioned, file-copied ISO install | Yes | Yes | No (raw only) | Partial (Windows ISOs) | Partial (menu-based) |
-| Raw/DD image flashing | Yes | Yes | Yes | No | No |
-| Windows To Go | Yes | Yes | No | No | Partial (plugin) |
-| FreeDOS stick | Yes | Yes | No | No | No |
-| In-app official ISO downloads | Yes (Win + Linux) | Yes (Win) | No | No | No |
-| TPM/Secure Boot bypasses | Yes | Yes | No | No | No |
-| UEFI:NTFS bootloader | Yes | Yes | No | No | n/a |
-| Bad-blocks test | Yes | Yes | No | No | No |
-| casper-rw persistence | Yes | Yes | No | No | Yes |
-| UI languages | 38 | 38 | Fewer | Fewer | Fewer |
-| Footprint | single 9 MB Rust binary | single ~2 MB | Electron app | small | ~20 MB |
+## Safety and disclaimer
 
-*Rufus itself remains the gold standard — on Windows. rufus-linux brings that
-standard to Linux.*
+rufus-linux writes partition tables, formats filesystems, flashes raw images, and can run destructive bad-blocks tests. Always verify the target device, use disposable media, and keep backups of data that must be preserved. The software is provided without warranty; users are responsible for selecting the correct device and image.
 
-> Feature comparisons for other tools reflect the authors' understanding of
-> those projects and are not independently verified against their current
-> releases.
+## Documentation index
 
----
+| Document | Description |
+|---|---|
+| [rufus-linux](README.md) | project overview and documentation index |
+| [Architecture](docs/01-architecture.md) | system architecture and write pipeline |
+| [Components](docs/02-components.md) | source module responsibilities and interfaces |
+| [Building and running](docs/03-building-and-running.md) | requirements, installation, execution, troubleshooting |
+| [Development](docs/04-development.md) | repository layout, tests, CI, code conventions |
+| [Usage](docs/05-usage.md) | user workflows and examples |
+| [Configuration reference](docs/06-configuration-reference.md) | environment variables, CLI options, GUI settings |
+| [CLI reference](docs/07-cli-reference.md) | command syntax and output behavior |
+| [Security model](docs/08-security-model.md) | destructive-operation controls and reporting path |
+| [Design decisions](docs/09-design-decisions.md) | architectural choices and their impact |
+| [Licensing](docs/10-licensing.md) | code, asset, dependency, and release license notes |
+| [Glossary](docs/11-glossary.md) | project and boot-media terminology |
+| [Validation on real environments](docs/validation-on-real-environments.md) | hardware and virtual-machine checks not run in this pass |
+| [Third-party assets and their provenance](ASSETS.md) | bundled asset sources and licenses |
+| [Changelog](CHANGELOG.md) | release history |
+| [Contributing](CONTRIBUTING.md) | contribution rules |
+| [Security Policy](SECURITY.md) | vulnerability reporting policy |
 
-## Localization
+## Contributing and security
 
-The language combo in the bottom-left lists every locale Rufus ships — 38
-languages. Display names and most strings come straight from upstream `.po`
-files; untranslated strings fall back to English exactly like Rufus's empty
-`msgstr`. Arabic and Hebrew render with real OpenType shaping and bidi
-reordering (rustybuzz + unicode-bidi, both pure Rust); Noto fonts installed on
-the system cover CJK/Thai/Indic scripts. The selection applies live and persists
-in `settings.json`.
-
----
-
-## Roadmap
-
-Shipped in v0.1: ISO / raw / non-bootable / FreeDOS / Windows To Go modes,
-MBR + GPT, UEFI:NTFS, bad-blocks check, ISO downloads, 38-language UI, settings,
-persistence, Rufus MBR + disk-ID masquerade, old-BIOS fixes, Windows User
-Experience dialog, image hashes, inline log.
-
-Planned:
-
-- [ ] Partitioned modes on 4Kn (4096-byte-sector) devices — currently refused
-  with a clear error (raw/DD works)
-- [ ] GPT + NTFS/exFAT combination testing on real hardware
-- [ ] VHD / WinPE modes
-- [ ] Wayland-native backend (X11/XWayland only today)
-- [ ] End-to-end Windows To Go boot verification in QEMU (OVMF + SeaBIOS)
-
-**Project status:** v0.1.0 ships the features listed under *Shipped in v0.1*.
-Everything under *Planned* is not implemented yet, and the roadmap items that
-call for testing on real hardware remain untested.
-
----
-
-## FAQ / Troubleshooting
-
-- **Does it work on Wayland?** The GUI needs X11 today and runs under XWayland
-  on Wayland sessions; a native Wayland backend is on the roadmap.
-- **Why does it need root / `pkexec`?** Writes go to raw block devices, which
-  require elevated privileges on Linux. The GUI detects this and relaunches
-  itself through `pkexec`; for the CLI use `sudo`.
-- **It refuses the device I picked.** If the device hosts the running root
-  filesystem the tool refuses to overwrite it. Only pass `--force` if you are
-  certain the device is not in use.
-- **My USB drive is refused in the partitioned modes.** Drives with 4096-byte
-  (4Kn) logical sectors are only supported by the raw/DD mode for now; the
-  partitioned write modes require 512-byte-sector devices.
-- **How do I cancel a running write?** Press **STOP** in the GUI — a write can
-  be cancelled mid-flight. `--yes` skips the confirmation prompt entirely, so
-  only use it when you are sure.
-- **Where are settings and logs?** Settings persist in
-  `~/.config/rufus-linux/settings.json` and the session log in
-  `~/.config/rufus-linux/rufus.log`.
-- **Optional helpers are missing — what breaks?** Without `wimlib-imagex`,
-  `install.wim` files larger than 4 GiB cannot be split and Windows To Go is
-  unavailable; without `mkfs.ntfs`/`mkfs.exfat`, NTFS/exFAT targets are
-  unavailable; without `zenity` there is no file picker; without `curl`, ISO
-  downloads are unavailable.
-
----
-
-## Development
-
-```sh
-cargo build --locked --release   # build
-cargo test                       # 133 unit tests (no root needed)
-cargo clippy -- -D warnings      # zero-warning policy
-cargo fmt --check                # rustfmt-clean tree
-```
-
-CI builds, lints, checks formatting and tests on every push to `main`. A
-non-blocking `cargo audit` job reports RustSec advisories, and `cargo deny`
-checks dependency licenses against an allow-list compatible with this
-project's GPL-3.0-only licensing. Tag pushes and manual runs of the *Release*
-workflow build `.tar.gz`, `.deb` and `.rpm` packages for all four
-architectures and attach them to the GitHub release.
-
----
-
-## Acknowledgements
-
-Heartfelt thanks to [Pete Batard](https://github.com/pbatard) for a decade of
-Rufus — this project follows its architecture and reuses its attitude.
-
-| Asset | Source | License |
-|---|---|---|
-| `mbr.bin`, `uefi-ntfs.img`, ms-sys boot records | [Rufus](https://github.com/pbatard/rufus) | GPL-3.0 |
-| `ldlinux_v4.*`, `ldlinux_v6.*`, `mboot.c32` | [Syslinux](https://www.syslinux.org) | GPL-3.0-compatible |
-| `freedos/` — KERNEL.SYS, COMMAND.COM | [FreeDOS](https://www.freedos.org) | GPL-3.0 |
-| `boot.img`, `core.img` | [GRUB2](https://www.gnu.org/software/grub/) | GPL-3.0 |
-
-Full provenance for every bundled file is documented in [ASSETS.md](ASSETS.md).
-
-Pure-Rust GUI stack: [winit](https://github.com/rust-windowing/winit),
-[softbuffer](https://github.com/rust-windowing/softbuffer),
-[ab_glyph](https://github.com/alexheretic/ab-glyph),
-[rustybuzz](https://github.com/harfbuzz/rustybuzz).
-
----
+Contributions are submitted as pull requests against `main`; see [Contributing](CONTRIBUTING.md) for build, test, and review rules. Security reports should follow the [Security Policy](SECURITY.md) and use private vulnerability reporting rather than public issues.
 
 ## License
 
-GPL-3.0-only — the same license as Rufus. See [LICENSE](LICENSE).
+The project source code is licensed under **GPL-3.0-only**. See [LICENSE](LICENSE) for the license text. Bundled third-party assets are documented separately in [Third-party assets and their provenance](ASSETS.md) and [Licensing](docs/10-licensing.md).
 
-<div align="center">
-<sub>If rufus-linux saved you a Windows reinstall, a star on the repo is always appreciated.</sub>
-</div>
+## Acknowledgements
+
+The project uses boot assets and layouts derived from documented third-party projects, including Rufus, ms-sys, Syslinux, FreeDOS, and GRUB2. See [Third-party assets and their provenance](ASSETS.md) for sources and licenses. The GUI uses Rust libraries including `winit`, `softbuffer`, `ab_glyph`, `resvg`, `rustybuzz`, and `unicode-bidi`.
