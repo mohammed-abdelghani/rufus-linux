@@ -137,12 +137,26 @@ pub struct GptPartSpec {
     pub name: String,
 }
 
+/// Number of 128-byte partition entries the table always reserves.
+pub const GPT_NUM_ENTRIES: usize = 128;
+/// Byte size of one partition entry.
+pub const GPT_ENTRY_SIZE: usize = 128;
+
+/// How many logical sectors the entry array occupies on a device with the
+/// given sector size (32 at 512 B, 16 at 1024 B, 8 at 2048 B, 4 at 4096 B).
+pub fn gpt_entry_sectors(sector_size: u64) -> u64 {
+    ((GPT_NUM_ENTRIES * GPT_ENTRY_SIZE) as u64).div_ceil(sector_size.max(1))
+}
+
 /// Build a protective MBR + primary GPT with arbitrary partitions.
-/// `disk_sectors`: total disk size in 512B sectors.
+/// `disk_sectors`: total disk size in logical sectors.
+/// `sector_size`: device logical sector size (512 or 4096); all LBAs in the
+/// header and entries are counted in those units.
 pub fn build_gpt_entries(
     disk_sectors: u64,
     disk_guid: Guid,
     parts: &[GptPartSpec],
+    sector_size: u64,
 ) -> Result<GptTable> {
     if parts.is_empty() {
         return Err(Error::BadGptRange);
@@ -152,6 +166,7 @@ pub fn build_gpt_entries(
             return Err(Error::BadGptRange);
         }
     }
+    let entry_sectors = gpt_entry_sectors(sector_size);
 
     // MBR: protective entry covering whole disk
     let mut mbr = [0u8; 512];
@@ -177,15 +192,18 @@ pub fn build_gpt_entries(
     hdr[20..24].copy_from_slice(&0u32.to_le_bytes()); // reserved
     hdr[24..32].copy_from_slice(&1u64.to_le_bytes()); // my lba
     hdr[32..40].copy_from_slice(&(disk_sectors - 1).to_le_bytes()); // alternate lba
-    hdr[40..48].copy_from_slice(&34u64.to_le_bytes()); // first usable
-    hdr[48..56].copy_from_slice(&(disk_sectors - 34).to_le_bytes()); // last usable
+                                                                    // usable range brackets the entry array: entries start at LBA 2 and the
+                                                                    // backup copy sits just before the alternate header at the last LBA
+    hdr[40..48].copy_from_slice(&(2 + entry_sectors).to_le_bytes()); // first usable
+    hdr[48..56].copy_from_slice(&(disk_sectors - 1 - entry_sectors - 1).to_le_bytes()); // last usable
     hdr[56..72].copy_from_slice(&disk_guid.0);
     hdr[72..80].copy_from_slice(&2u64.to_le_bytes()); // entries lba
-    hdr[80..84].copy_from_slice(&128u32.to_le_bytes()); // num entries
-    hdr[84..88].copy_from_slice(&128u32.to_le_bytes()); // entry size
+    hdr[80..84].copy_from_slice(&(GPT_NUM_ENTRIES as u32).to_le_bytes()); // num entries
+    hdr[84..88].copy_from_slice(&(GPT_ENTRY_SIZE as u32).to_le_bytes()); // entry size
 
-    // entries: up to 128 partitions (32 sectors)
-    let mut entries = vec![[0u8; 512]; 32];
+    // entries: up to 128 partitions, packed 128 bytes each (the writer
+    // spreads them over entry_sectors logical sectors)
+    let mut entries = vec![[0u8; 512]; GPT_NUM_ENTRIES * GPT_ENTRY_SIZE / 512];
     for (i, p) in parts.iter().enumerate() {
         let e = &mut entries[i / 4][(i % 4) * 128..(i % 4 + 1) * 128];
         e[0..16].copy_from_slice(&p.type_guid.0);
@@ -212,13 +230,15 @@ pub fn build_gpt_entries(
 }
 
 /// Build a fresh protective MBR + primary GPT for a single FAT32 partition.
-/// `disk_sectors`: total disk size in 512B sectors.
+/// `disk_sectors`: total disk size in logical sectors.
 /// `part_start_lba`: first usable LBA for the partition.
+/// `sector_size`: device logical sector size (512 or 4096).
 pub fn build_gpt_single(
     disk_sectors: u64,
     part_start_lba: u64,
     part_end_lba: u64,
     disk_guid: Guid,
+    sector_size: u64,
 ) -> Result<GptTable> {
     build_gpt_entries(
         disk_sectors,
@@ -230,6 +250,7 @@ pub fn build_gpt_single(
             last_lba: part_end_lba,
             name: "Rufus Linux".into(),
         }],
+        sector_size,
     )
 }
 
@@ -269,7 +290,7 @@ mod tests {
         let disk_sectors = 16_777_216u64; // 8 GiB
         let part_end = disk_sectors - 2049;
         let (mbr, hdr, entries) =
-            build_gpt_single(disk_sectors, 2048, part_end, Guid([7u8; 16])).unwrap();
+            build_gpt_single(disk_sectors, 2048, part_end, Guid([7u8; 16]), 512).unwrap();
         // protective MBR
         assert_eq!(mbr[0x1C2], 0xEE);
         assert_eq!(mbr[510], 0x55);
@@ -312,8 +333,26 @@ mod tests {
     #[test]
     fn build_gpt_rejects_bad_range() {
         // end LBA must be strictly below the disk size
-        assert!(build_gpt_single(100_000, 2048, 100_000, Guid([1u8; 16])).is_err());
-        assert!(build_gpt_single(100_000, 2048, 2048, Guid([1u8; 16])).is_err());
+        assert!(build_gpt_single(100_000, 2048, 100_000, Guid([1u8; 16]), 512).is_err());
+        assert!(build_gpt_single(100_000, 2048, 2048, Guid([1u8; 16]), 512).is_err());
         // empty range
+    }
+
+    #[test]
+    fn build_gpt_4kn_layout() {
+        // 4Kn device: LBAs are 4096-byte units, the entry array occupies
+        // 4 sectors instead of 32, so the usable range starts at LBA 6
+        let disk_sectors = 2_097_152u64; // 8 GiB
+        let part_end = disk_sectors - 6;
+        let (_mbr, hdr, _entries) =
+            build_gpt_single(disk_sectors, 256, part_end, Guid([3u8; 16]), 4096).unwrap();
+        assert_eq!(&hdr[0..8], GPT_SIGNATURE);
+        assert_eq!(u64::from_le_bytes(hdr[40..48].try_into().unwrap()), 6); // first usable
+        assert_eq!(
+            u64::from_le_bytes(hdr[48..56].try_into().unwrap()),
+            disk_sectors - 6 // last usable = last - entry_sectors - 1
+        );
+        assert_eq!(gpt_entry_sectors(512), 32);
+        assert_eq!(gpt_entry_sectors(4096), 4);
     }
 }

@@ -240,7 +240,8 @@ fn main() -> Result<()> {
         }
         Some(Cmd::DiskInfo { path }) => {
             let mut f = std::fs::File::open(&path)?;
-            match disk::inspect_table(&mut f)? {
+            let sector_size = disk::Disk::sector_size_of(&path);
+            match disk::inspect_table(&mut f, sector_size)? {
                 disk::TableInfo::Mbr(parts) => {
                     println!("Partition table: MBR");
                     for (i, p) in parts.iter().enumerate() {
@@ -250,7 +251,7 @@ fn main() -> Result<()> {
                             p.fs.name(),
                             p.start_lba,
                             p.sectors,
-                            device::human_size(p.size_bytes()),
+                            device::human_size(p.size_bytes(sector_size)),
                             if p.bootable { "yes" } else { "no" }
                         );
                     }
@@ -264,7 +265,7 @@ fn main() -> Result<()> {
                             p.type_guid,
                             p.first_lba,
                             p.last_lba,
-                            device::human_size(p.size_sectors() * disk::SECTOR),
+                            device::human_size(p.size_sectors() * sector_size),
                             p.name,
                             p.unique_guid
                         );
@@ -389,6 +390,7 @@ fn main() -> Result<()> {
                     removable: true,
                     bus: "?".into(),
                     tran: "?".into(),
+                    sector_size: disk::Disk::sector_size_of(&device),
                 });
             let write_mode = match mode.as_str() {
                 "non-bootable" => engine::WriteMode::NonBootable,

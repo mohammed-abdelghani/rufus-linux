@@ -782,7 +782,7 @@ struct Layout {
     compat_start: u64,
 }
 
-/// Layout inputs (all sector counts in 512-byte units).
+/// Layout inputs (all counts in the device's logical-sector units).
 struct LayoutReq {
     /// first LBA of the main partition
     part_start_lba: u64,
@@ -790,20 +790,23 @@ struct LayoutReq {
     persist_sectors: u64,
     /// size of the "BIOS Compatibility" partition (one track; 0 = off)
     compat_sectors: u64,
-    /// track size in 512-byte sectors (extra partitions are track-aligned,
+    /// track size in logical sectors (extra partitions are track-aligned,
     /// like Rufus's FLOOR_ALIGN(offset, bytes_per_track)); must be > 0
     track_sectors: u64,
+    /// 1 MiB expressed in logical sectors — the alignment quantum and the
+    /// tail gap (2048 @512 B, 256 @4Kn)
+    align_sectors: u64,
     gpt: bool,
 }
 
 fn compute_layout(disk_sectors: u64, req: LayoutReq) -> crate::error::Result<Layout> {
-    const TAIL_GAP: u64 = 2048; // 1 MiB kept free at the disk end (GPT backup etc.)
-    let align = |lba: u64| (lba / 2048) * 2048;
+    const TAIL_GPT_RESERVE: u64 = 33; // backup header/entries area on GPT
+    let align = |lba: u64| (lba / req.align_sectors) * req.align_sectors;
     let track_align = |lba: u64| lba / req.track_sectors * req.track_sectors;
     // The "BIOS Compatibility" partition sits at the very end of the disk —
-    // GPT keeps its 33-sector backup header/entries area above it. Without
-    // it, the other trailing partitions keep the 1 MiB tail gap.
-    let disk_end = disk_sectors - if req.gpt { 33 } else { 0 };
+    // GPT keeps its backup header/entries area above it. Without it, the
+    // other trailing partitions keep the 1 MiB tail gap.
+    let disk_end = disk_sectors - if req.gpt { TAIL_GPT_RESERVE } else { 0 };
     let compat_start = if req.compat_sectors > 0 {
         track_align(disk_end.saturating_sub(req.compat_sectors))
     } else {
@@ -812,7 +815,7 @@ fn compute_layout(disk_sectors: u64, req: LayoutReq) -> crate::error::Result<Lay
     let upper_end = if compat_start > 0 {
         compat_start
     } else {
-        disk_sectors.saturating_sub(TAIL_GAP)
+        disk_sectors.saturating_sub(req.align_sectors)
     };
     let uefi_ntfs_start = if req.uefi_ntfs_sectors > 0 {
         align(upper_end.saturating_sub(req.uefi_ntfs_sectors + req.persist_sectors))
@@ -841,7 +844,7 @@ fn compute_layout(disk_sectors: u64, req: LayoutReq) -> crate::error::Result<Lay
     } else if compat_start > 0 {
         (0, compat_start - 1)
     } else {
-        (0, disk_sectors.saturating_sub(TAIL_GAP))
+        (0, disk_sectors.saturating_sub(req.align_sectors))
     };
     if part_end_lba <= req.part_start_lba {
         return Err(crate::error::Error::DeviceTooSmall);
@@ -1154,21 +1157,20 @@ impl Engine {
         disk: &mut Disk,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<PreppedPart> {
-        // All partition/layout math below is done in 512-byte units while the
-        // kernel interprets MBR/GPT LBAs in the device's logical sector size:
-        // on 4Kn drives the written table would point at a different byte
-        // offset than the one we format — silent, unrecoverable corruption.
-        // Refuse instead (raw/dd mode has no such math and stays allowed).
-        if disk.sector_size != 512 {
+        // All partition/layout math below runs in units of the device's
+        // logical sector size: the kernel interprets MBR/GPT LBAs in those
+        // units, so the tables we write must use them too (512 on regular
+        // media, 4096 on 4Kn drives). BIOS int13 boot is impossible on 4Kn,
+        // so boot-file installation stays 512-only downstream.
+        let sector_size = disk.sector_size;
+        if !matches!(sector_size, 512 | 1024 | 2048 | 4096) {
             bail!(
-                "{} has {}-byte logical sectors — the partitioned write modes \
-                 only support 512-byte-sector devices for now. Use a \
-                 512-byte-sector drive, or the raw/dd mode.",
+                "{} has an unsupported {}-byte logical sector size",
                 dev.path,
-                disk.sector_size
+                sector_size
             );
         }
-        let bps = 512u32; // == disk.sector_size after the check above
+        let bps = sector_size as u32;
         if self.options.bb_test != BadBlocksTest::Disabled {
             self.badblocks_test(disk, progress)?;
         }
@@ -1202,18 +1204,20 @@ impl Engine {
             && (!wtg || self.options.scheme == PartitionScheme::Mbr);
         let use_persistent = self.options.persistence_mib > 0 && !wtg;
         let uefi_ntfs_sectors = if use_uefi_ntfs {
-            (UEFI_NTFS_IMG.len() as u64).div_ceil(512)
+            (UEFI_NTFS_IMG.len() as u64).div_ceil(sector_size)
         } else {
             0
         };
-        let disk_sectors = disk.size / 512;
+        let disk_sectors = disk.size / sector_size;
         // "Add fixes for old BIOSes" (Rufus XP_COMPAT): a one-track "BIOS
         // Compatibility" partition at the end of the disk for BIOSes that
         // won't boot without it, and on MBR the first partition starts on a
         // track boundary instead of the MS 1 MiB wastage (doubled so the
         // GRUB2 core still fits, like Rufus does)
         let (_, heads, spt) = disk.geometry();
-        let track_sectors = spt.max(1) as u64 * disk.sector_size / 512;
+        // CHS sectors-per-track counts 512-byte units; convert to logical
+        // sectors so track alignment stays correct on 4Kn devices
+        let track_sectors = (spt.max(1) as u64 * 512).div_ceil(sector_size);
         let compat_sectors = if self.options.old_bios_fixes {
             track_sectors
         } else {
@@ -1222,19 +1226,21 @@ impl Engine {
         // Rufus/drive.c WTG layout: ESP 260 MB "to keep everyone happy,
         // including 4K sector users", MSR 128 MB, both ahead of the data
         // partition on GPT
-        const WTG_ESP_SECTORS: u64 = (260 * 1024 * 1024) / 512;
-        const WTG_MSR_SECTORS: u64 = (128 * 1024 * 1024) / 512;
+        let wtg_esp_sectors = (260 * 1024 * 1024) / sector_size;
+        let wtg_msr_sectors = (128 * 1024 * 1024) / sector_size;
+        // 1 MiB alignment expressed in logical sectors (2048 @512 B, 256 @4Kn)
+        let align_sectors = (1024 * 1024) / sector_size;
         let part_start_lba = if wtg && self.options.scheme == PartitionScheme::Gpt {
-            2048 + WTG_ESP_SECTORS + WTG_MSR_SECTORS
+            align_sectors + wtg_esp_sectors + wtg_msr_sectors
         } else if self.options.old_bios_fixes && self.options.scheme == PartitionScheme::Mbr {
             2 * track_sectors
         } else {
-            2048 // 1 MiB
+            align_sectors
         };
         // trailing partitions live at the disk end, backwards order:
         // [main][persistence][UEFI:NTFS]["BIOS Compatibility"] <- end of disk
         let persist_sectors = if use_persistent {
-            self.options.persistence_mib.saturating_mul(1024 * 1024) / 512
+            self.options.persistence_mib.saturating_mul(1024 * 1024) / sector_size
         } else {
             0
         };
@@ -1252,6 +1258,7 @@ impl Engine {
                 persist_sectors,
                 compat_sectors,
                 track_sectors,
+                align_sectors,
                 gpt: self.options.scheme == PartitionScheme::Gpt,
             },
         )?;
@@ -1363,29 +1370,32 @@ impl Engine {
                 disk.write_at(0, &mbr_sec)?;
             }
             PartitionScheme::Gpt => {
-                if disk.sector_size != 512 {
-                    bail!(
-                        "GPT is not supported yet on {}-byte-sector devices — use MBR",
-                        disk.sector_size
-                    );
-                }
                 let sectors = disk_sectors;
-                // helper: write primary + backup GPT tables
+                let entry_sectors = crate::gpt::gpt_entry_sectors(sector_size);
+                // helper: write primary + backup GPT tables. The header and
+                // entry array live at fixed LBAs but each occupies whole
+                // logical sectors, so offsets scale with sector_size.
                 fn write_gpt(
                     disk: &mut Disk,
                     sectors: u64,
+                    sector_size: u64,
+                    entry_sectors: u64,
                     mbr_sec: &[u8; 512],
                     hdr: &[u8; 512],
                     entries: &[[u8; 512]],
                 ) -> Result<()> {
-                    disk.write_at(0, mbr_sec)?;
-                    disk.write_at(512, hdr)?;
-                    for (i, es) in entries.iter().enumerate() {
-                        disk.write_at((2 + i as u64) * 512, es)?;
+                    // flatten the 128-byte records into one contiguous byte
+                    // stream — the array is entries_lba..+entry_sectors
+                    let mut flat = Vec::with_capacity(entries.len() * 512);
+                    for es in entries {
+                        flat.extend_from_slice(es);
                     }
+                    disk.write_at(0, mbr_sec)?;
+                    disk.write_at(sector_size, hdr)?;
+                    disk.write_at(2 * sector_size, &flat)?;
                     // backup GPT: header at last LBA, entries just before it
                     let last = sectors - 1;
-                    let ent_lba = last - 32;
+                    let ent_lba = last - entry_sectors;
                     let mut hdr2 = *hdr;
                     hdr2[24..32].copy_from_slice(&last.to_le_bytes()); // MyLBA
                     hdr2[32..40].copy_from_slice(&1u64.to_le_bytes()); // alternate
@@ -1393,10 +1403,8 @@ impl Engine {
                     hdr2[16..20].copy_from_slice(&0u32.to_le_bytes());
                     let c = crate::gpt::crc32(&hdr2[..92]);
                     hdr2[16..20].copy_from_slice(&c.to_le_bytes());
-                    disk.write_at(last * 512, &hdr2)?;
-                    for (i, es) in entries.iter().enumerate() {
-                        disk.write_at((ent_lba + i as u64) * 512, es)?;
-                    }
+                    disk.write_at(last * sector_size, &hdr2)?;
+                    disk.write_at(ent_lba * sector_size, &flat)?;
                     Ok(())
                 }
                 if wtg {
@@ -1405,7 +1413,7 @@ impl Engine {
                     let msr_guid = crate::gpt::Guid(random_bytes(16).try_into().expect("16"));
                     let part_guid = crate::gpt::Guid(random_bytes(16).try_into().expect("16"));
                     let disk_guid = crate::gpt::Guid(random_bytes(16).try_into().expect("16"));
-                    let esp_start = 2048;
+                    let esp_start = align_sectors;
                     let (mbr_sec, hdr, entries) = crate::gpt::build_gpt_entries(
                         sectors,
                         disk_guid,
@@ -1414,14 +1422,14 @@ impl Engine {
                                 type_guid: crate::gpt::Guid::EFI_SYSTEM,
                                 unique_guid: esp_guid,
                                 first_lba: esp_start,
-                                last_lba: esp_start + WTG_ESP_SECTORS - 1,
+                                last_lba: esp_start + wtg_esp_sectors - 1,
                                 name: "EFI System Partition".into(),
                             },
                             GptPartSpec {
                                 type_guid: crate::gpt::Guid::MS_RESERVED,
                                 unique_guid: msr_guid,
-                                first_lba: esp_start + WTG_ESP_SECTORS,
-                                last_lba: esp_start + WTG_ESP_SECTORS + WTG_MSR_SECTORS - 1,
+                                first_lba: esp_start + wtg_esp_sectors,
+                                last_lba: esp_start + wtg_esp_sectors + wtg_msr_sectors - 1,
                                 name: "Microsoft Reserved Partition".into(),
                             },
                             GptPartSpec {
@@ -1432,8 +1440,17 @@ impl Engine {
                                 name: self.options.fs_label.clone(),
                             },
                         ],
+                        sector_size,
                     )?;
-                    write_gpt(disk, sectors, &mbr_sec, &hdr, &entries)?;
+                    write_gpt(
+                        disk,
+                        sectors,
+                        sector_size,
+                        entry_sectors,
+                        &mbr_sec,
+                        &hdr,
+                        &entries,
+                    )?;
                     esp_lba = esp_start;
                     main_part_index = 3;
                     disk_sig_ret = 0;
@@ -1443,8 +1460,13 @@ impl Engine {
                     // GPT path: main partition from build_gpt_single, plus optional
                     // persistence / UEFI:NTFS entries in partition order (2, 3).
                     let guid = crate::gpt::Guid(random_bytes(16).try_into().expect("16 bytes"));
-                    let (mbr_sec, mut hdr, mut entries) =
-                        crate::gpt::build_gpt_single(sectors, part_start_lba, part_end_lba, guid)?;
+                    let (mbr_sec, mut hdr, mut entries) = crate::gpt::build_gpt_single(
+                        sectors,
+                        part_start_lba,
+                        part_end_lba,
+                        guid,
+                        sector_size,
+                    )?;
                     let set_entry = |entries: &mut [[u8; 512]],
                                      idx: usize,
                                      type_guid: &crate::gpt::Guid,
@@ -1478,7 +1500,7 @@ impl Engine {
                         let uefi_last = if compat_start > 0 {
                             compat_start - 1
                         } else {
-                            sectors.saturating_sub(34)
+                            sectors.saturating_sub(entry_sectors + 2)
                         };
                         set_entry(
                             &mut entries,
@@ -1512,7 +1534,15 @@ impl Engine {
                     hdr[16..20].copy_from_slice(&0u32.to_le_bytes());
                     let hcrc = crate::gpt::crc32(&hdr[..92]);
                     hdr[16..20].copy_from_slice(&hcrc.to_le_bytes());
-                    write_gpt(disk, sectors, &mbr_sec, &hdr, &entries)?;
+                    write_gpt(
+                        disk,
+                        sectors,
+                        sector_size,
+                        entry_sectors,
+                        &mbr_sec,
+                        &hdr,
+                        &entries,
+                    )?;
                     disk_guid_ret = guid;
                     part_guid_ret = guid;
                 }
@@ -1521,8 +1551,8 @@ impl Engine {
         // like Rufus's ClearPartition(): zero the compat partition so no
         // stale filesystem signature from a previous layout survives
         if compat_start > 0 {
-            let zeros = vec![0u8; (compat_sectors * 512) as usize];
-            disk.write_at(compat_start * 512, &zeros)?;
+            let zeros = vec![0u8; (compat_sectors * sector_size) as usize];
+            disk.write_at(compat_start * sector_size, &zeros)?;
         }
         // udisks/desktop may have auto-mounted old partitions — detach them first
         detach_mounts(&dev.path);
@@ -1543,7 +1573,7 @@ impl Engine {
         }
 
         // 4. format main partition
-        let part_bytes = (part_end_lba - part_start_lba + 1) * 512;
+        let part_bytes = (part_end_lba - part_start_lba + 1) * sector_size;
         let part_dev = crate::device::partition_node(&dev.path, main_part_index);
         progress(Progress {
             phase: "format".into(),
@@ -1555,7 +1585,7 @@ impl Engine {
             FsKind::Fat32 => {
                 let mut w = RegionWriter {
                     disk,
-                    base: part_start_lba * 512,
+                    base: part_start_lba * sector_size,
                     pos: 0,
                 };
                 let fat_label = sanitize_fat_label(&self.options.fs_label);
@@ -1612,7 +1642,7 @@ impl Engine {
         // formatter (Rufus formats it FAT32 with a cluster size >= the
         // sector size and no label)
         if wtg && esp_lba > 0 {
-            let esp_bytes = WTG_ESP_SECTORS * 512;
+            let esp_bytes = wtg_esp_sectors * sector_size;
             progress(Progress {
                 phase: "format".into(),
                 done: 0,
@@ -1621,7 +1651,7 @@ impl Engine {
             });
             let mut w = RegionWriter {
                 disk,
-                base: esp_lba * 512,
+                base: esp_lba * sector_size,
                 pos: 0,
             };
             fat32::format_fat32(
@@ -2241,9 +2271,9 @@ impl Engine {
             });
             let mut bpb = [0u8; 0x54 - 0x0B];
             let mut disk = Disk::open(&dev.path)?;
-            disk.read_at(prep.part_start_lba * 512 + 0x0B, &mut bpb)?;
+            disk.read_at(prep.part_start_lba * prep.sector_size + 0x0B, &mut bpb)?;
             let br = assemble_ntfs_pbr(&bpb);
-            disk.write_at(prep.part_start_lba * 512, &br)?;
+            disk.write_at(prep.part_start_lba * prep.sector_size, &br)?;
             disk.file.sync_all()?;
         }
 
@@ -2294,7 +2324,7 @@ impl Engine {
             } else {
                 BcdDevice::Mbr {
                     disk_signature: prep.disk_sig,
-                    partition_offset: prep.part_start_lba * 512,
+                    partition_offset: prep.part_start_lba * prep.sector_size,
                 }
             };
             let loader = if gpt {
@@ -3269,6 +3299,7 @@ mod tests {
                 persist_sectors,
                 compat_sectors,
                 track_sectors: 63,
+                align_sectors: 2048,
                 gpt,
             },
         )
@@ -3366,6 +3397,31 @@ mod tests {
         let l = compute(16_777_216, 2048, 0, 63, false).unwrap();
         assert_eq!(l.uefi_ntfs_start, (l.compat_start - 2048) / 2048 * 2048);
         assert_eq!(l.part_end_lba, l.uefi_ntfs_start - 1);
+    }
+
+    #[test]
+    fn layout_4kn_geometry_matches_512_at_same_byte_offsets() {
+        // same 8 GiB device expressed in 4096-byte sectors: every LBA is
+        // 1/8 of the 512-byte count, so byte offsets come out identical
+        let l4k = compute_layout(
+            16_777_216 / 8,
+            LayoutReq {
+                part_start_lba: 2048 / 8,
+                uefi_ntfs_sectors: 2048 / 8,
+                persist_sectors: 262_144 / 8,
+                compat_sectors: 0,
+                track_sectors: 63 * 512 / 4096,
+                align_sectors: 2048 / 8,
+                gpt: false,
+            },
+        )
+        .unwrap();
+        let l512 = compute(16_777_216, 2048, 262_144, 0, false).unwrap();
+        // end LBAs are inclusive, so compare the exclusive byte boundary
+        assert_eq!((l4k.part_end_lba + 1) * 8, l512.part_end_lba + 1);
+        assert_eq!(l4k.uefi_ntfs_start * 8, l512.uefi_ntfs_start);
+        assert_eq!(l4k.persist_start * 8, l512.persist_start);
+        assert_eq!(l4k.persist_len * 8, l512.persist_len);
     }
 
     #[test]

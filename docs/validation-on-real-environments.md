@@ -56,7 +56,7 @@ Expected result: the main window opens, device list populates, image selection w
 
 ## Sector-size validation
 
-Partitioned write modes are implemented for 512-byte-sector devices. For 4Kn devices, verify that raw/DD mode works and that partitioned modes return the documented unsupported-sector error.
+Partitioned write modes support both 512-byte-sector devices and 4Kn (4096-byte logical sector) devices; partition tables, FAT32 geometry, and byte offsets are computed in the device's logical sector size. On 4Kn media BIOS boot is impossible, so only UEFI boot files are installed — verify that the target firmware boots the result. FreeDOS mode remains 512-byte-only (BIOS int13). Raw/DD mode is sector-size agnostic.
 
 ## Persistence validation
 

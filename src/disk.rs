@@ -79,6 +79,15 @@ impl Disk {
         }
     }
 
+    /// Probe a device's logical sector size without opening it for write
+    /// (512 on regular media, 4096 on 4Kn devices; SECTOR when unknown).
+    pub fn sector_size_of(path: &str) -> u64 {
+        File::open(path)
+            .ok()
+            .and_then(|f| Self::get_sector_size(&f))
+            .unwrap_or(SECTOR)
+    }
+
     pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
         self.file.seek(SeekFrom::Start(offset))?;
         self.file.read_exact(buf)?;
@@ -166,7 +175,11 @@ pub enum TableInfo {
 }
 
 /// Read and parse the partition table of an image or device (read-only).
-pub fn inspect_table<R: Read + Seek>(r: &mut R) -> Result<TableInfo> {
+/// `sector_size` is the device's logical sector size: partition-table LBAs
+/// (GPT header at LBA 1, entries at LBA 2) are counted in those units —
+/// 512 on regular media, 4096 on 4Kn devices. The MBR itself always sits
+/// in the first 512 bytes of sector 0.
+pub fn inspect_table<R: Read + Seek>(r: &mut R, sector_size: u64) -> Result<TableInfo> {
     use crate::gpt;
     use crate::mbr::{detect_style, PartitionStyle};
 
@@ -176,7 +189,7 @@ pub fn inspect_table<R: Read + Seek>(r: &mut R) -> Result<TableInfo> {
     match detect_style(&sec) {
         PartitionStyle::Gpt => {
             let mut hdr = [0u8; 512];
-            r.seek(SeekFrom::Start(SECTOR))?;
+            r.seek(SeekFrom::Start(sector_size))?;
             r.read_exact(&mut hdr)?;
             let entry_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
             let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
@@ -184,9 +197,12 @@ pub fn inspect_table<R: Read + Seek>(r: &mut R) -> Result<TableInfo> {
             if entry_size == 0 || entry_size > 512 {
                 bail!("bad GPT entry size {entry_size}");
             }
-            let nsec = (num_entries * entry_size).div_ceil(512);
-            let mut buf = vec![0u8; nsec * 512];
-            r.seek(SeekFrom::Start(entry_lba * SECTOR))?;
+            // the entry array occupies whole logical sectors; its byte
+            // content (128-byte records packed contiguously) is identical
+            // at any sector size
+            let nsec = (num_entries * entry_size).div_ceil(sector_size as usize);
+            let mut buf = vec![0u8; nsec * sector_size as usize];
+            r.seek(SeekFrom::Start(entry_lba * sector_size))?;
             r.read_exact(&mut buf)?;
             let chunks: Vec<[u8; 512]> = buf.as_chunks::<512>().0.to_vec();
             Ok(TableInfo::Gpt(gpt::parse_gpt(&hdr, &chunks)?))
@@ -219,7 +235,7 @@ mod tests {
             63,
         );
         let mut cur = Cursor::new(mbr.to_vec());
-        match inspect_table(&mut cur).unwrap() {
+        match inspect_table(&mut cur, SECTOR).unwrap() {
             TableInfo::Mbr(parts) => {
                 assert_eq!(parts.len(), 1);
                 assert_eq!(parts[0].fs, FsType::Fat32Lba);
@@ -228,8 +244,14 @@ mod tests {
         }
         // GPT image: protective MBR + header + entries at the right LBAs
         let disk_sectors = 16_777_216u64;
-        let (mbr, hdr, entries) =
-            build_gpt_single(disk_sectors, 2048, disk_sectors - 2049, Guid([9u8; 16])).unwrap();
+        let (mbr, hdr, entries) = build_gpt_single(
+            disk_sectors,
+            2048,
+            disk_sectors - 2049,
+            Guid([9u8; 16]),
+            SECTOR,
+        )
+        .unwrap();
         let mut img = vec![0u8; disk_sectors as usize * 512];
         img[..512].copy_from_slice(&mbr);
         img[512..1024].copy_from_slice(&hdr);
@@ -238,7 +260,7 @@ mod tests {
             img[off..off + 512].copy_from_slice(s);
         }
         let mut cur = Cursor::new(img);
-        match inspect_table(&mut cur).unwrap() {
+        match inspect_table(&mut cur, SECTOR).unwrap() {
             TableInfo::Gpt(parts) => {
                 assert_eq!(parts.len(), 1);
                 assert_eq!(parts[0].first_lba, 2048);
@@ -248,7 +270,50 @@ mod tests {
         }
         // empty image
         let mut cur = Cursor::new(vec![0u8; 512]);
-        assert!(matches!(inspect_table(&mut cur).unwrap(), TableInfo::Empty));
+        assert!(matches!(
+            inspect_table(&mut cur, SECTOR).unwrap(),
+            TableInfo::Empty
+        ));
+    }
+
+    /// A GPT written for a 4Kn device places the header at LBA 1 and the
+    /// entry array at LBA 2 in 4096-byte units; inspect_table must find it.
+    #[test]
+    fn inspect_table_gpt_4kn_offsets() {
+        let sector_size = 4096u64;
+        let disk_sectors = 16_777_216 / 8; // 8 GiB in 4Kn sectors
+        let (mbr, hdr, entries) = build_gpt_single(
+            disk_sectors,
+            256,
+            disk_sectors - 6,
+            Guid([5u8; 16]),
+            sector_size,
+        )
+        .unwrap();
+        let mut img = vec![0u8; disk_sectors as usize * sector_size as usize];
+        img[..512].copy_from_slice(&mbr);
+        img[sector_size as usize..sector_size as usize + 512].copy_from_slice(&hdr);
+        let flat: Vec<u8> = entries.iter().flatten().copied().collect();
+        img[2 * sector_size as usize..2 * sector_size as usize + flat.len()].copy_from_slice(&flat);
+        // backup header at the last LBA (not needed for inspection, but keep
+        // the image honest)
+        let last = (disk_sectors - 1) as usize * sector_size as usize;
+        img[last..last + 512].copy_from_slice(&hdr);
+
+        let mut cur = Cursor::new(img);
+        match inspect_table(&mut cur, sector_size).unwrap() {
+            TableInfo::Gpt(parts) => {
+                assert_eq!(parts.len(), 1);
+                assert_eq!(parts[0].first_lba, 256);
+                assert_eq!(parts[0].last_lba, disk_sectors - 6);
+                assert_eq!(parts[0].name, "Rufus Linux");
+            }
+            _ => panic!("expected GPT"),
+        }
+        // the same bytes misread as 512-byte sectors must NOT parse as GPT
+        // (the header sits at byte 4096, not 512 — parse fails)
+        let mut cur = Cursor::new(cur.into_inner());
+        assert!(inspect_table(&mut cur, SECTOR).is_err());
     }
 
     /// The HDIO_GETGEO buffer must mirror the kernel's `struct hd_geometry`
