@@ -4,23 +4,50 @@ rufus-linux is a single Rust binary that combines a command-line interface, a se
 
 ## Process model
 
-```text
-+------------------+        +------------------+
-| CLI (clap)       |        | GUI (winit/X11)  |
-| main.rs          |        | gui/mod.rs       |
-+--------+---------+        +--------+---------+
-         |                           |
-         | parsed Options            | worker thread
-         v                           v
-+--------------------------------------------------+
-| Engine (engine.rs)                               |
-| device checks -> partition table -> filesystem   |
-| -> mount -> copy/format -> boot files -> verify  |
-+--------------------------------------------------+
-| Block I/O (disk.rs) and format parsers           |
-| mbr.rs gpt.rs fat32.rs iso9660.rs bootpatch.rs   |
-| bcd.rs device.rs download.rs config.rs locale/   |
-+--------------------------------------------------+
+```mermaid
+flowchart TD
+    subgraph Frontends["Frontends"]
+        CLI["CLI<br/>src/main.rs"]
+        GUI["GUI<br/>src/gui/mod.rs"]
+    end
+
+    subgraph Core["Write engine"]
+        ENGINE["src/engine.rs<br/>partition, format, mount, copy, boot, verify"]
+        DISK["src/disk.rs<br/>positioned block I/O"]
+    end
+
+    subgraph Formats["Format parsers"]
+        MBR["src/mbr.rs"]
+        GPT["src/gpt.rs"]
+        FAT32["src/fat32.rs"]
+        ISO["src/iso9660.rs"]
+    end
+
+    subgraph Boot["Boot and Windows support"]
+        PATCH["src/bootpatch.rs"]
+        BCD["src/bcd.rs"]
+    end
+
+    subgraph Services["Device, download, settings, locale"]
+        DEVICE["src/device.rs"]
+        DOWNLOAD["src/download.rs"]
+        CONFIG["src/config.rs"]
+        LOCALE["src/locale/"]
+    end
+
+    CLI -->|"Options"| ENGINE
+    GUI -->|"worker thread"| ENGINE
+    ENGINE --> DISK
+    ENGINE --> MBR
+    ENGINE --> GPT
+    ENGINE --> FAT32
+    ENGINE --> ISO
+    ENGINE --> PATCH
+    ENGINE --> BCD
+    ENGINE --> DEVICE
+    ENGINE --> DOWNLOAD
+    ENGINE --> CONFIG
+    ENGINE --> LOCALE
 ```
 
 The GUI runs long operations on a worker thread and receives progress through a channel. The CLI runs the same `Engine::write_iso` path synchronously and prints progress lines. Both paths share the same destructive-operation checks.
