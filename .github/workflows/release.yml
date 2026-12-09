@@ -240,8 +240,8 @@ jobs:
             --depends "glibc >= ${GLIBC_FLOOR}" \
             --depends libX11 \
             --depends libxcb \
-            --recommends dejavu-sans-fonts \
-            --recommends liberation-fonts \
+            --rpm-tag 'Recommends: dejavu-sans-fonts' \
+            --rpm-tag 'Recommends: liberation-fonts' \
             -C dist/stage usr
 
           # fpm writes to the current directory; collect everything into dist/
