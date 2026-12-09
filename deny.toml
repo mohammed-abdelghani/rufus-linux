@@ -15,6 +15,7 @@ allow = [
     "GPL-3.0-only", # the workspace crate itself
     "Apache-2.0",
     "MIT",
+    "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "0BSD",
