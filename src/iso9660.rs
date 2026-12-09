@@ -467,10 +467,7 @@ mod tests {
             b'R', b'R', 5u8, 1, 0x89, b'N', b'M', 9u8, 1, 0, b'b', b'o', b'o', b't', b'P', b'X',
             44u8, 1,
         ];
-        let su: Vec<u8> = su
-            .into_iter()
-            .chain(std::iter::repeat_n(0u8, 40))
-            .collect();
+        let su: Vec<u8> = su.into_iter().chain(std::iter::repeat_n(0u8, 40)).collect();
         assert_eq!(rock_ridge_name(&su).as_deref(), Some("boot"));
     }
 

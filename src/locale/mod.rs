@@ -291,11 +291,7 @@ mod tests {
             let t = table(i);
             assert!(!t.is_empty(), "{} has an empty table", lang.code);
             for (k, v) in t {
-                assert!(
-                    !k.is_empty() && !v.is_empty(),
-                    "{}: empty entry",
-                    lang.code
-                );
+                assert!(!k.is_empty() && !v.is_empty(), "{}: empty entry", lang.code);
             }
             // keys are unique (binary-searchable later if needed)
             let mut ks: Vec<&str> = t.iter().map(|(k, _)| *k).collect();

@@ -5719,7 +5719,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &gcache,
-                icons: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // shaped Arabic + Latin mix exercises both layout paths
@@ -5803,7 +5803,7 @@ mod tests {
             fonts: fonts.clone(),
             cache: &cache,
             gcache: &gcache,
-                icons: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: false,
         }
         .layout("Copying ISO files 42%", 13.0, false)
