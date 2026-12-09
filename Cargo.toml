@@ -1,6 +1,6 @@
 [package]
 name = "rufus-linux"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Linux rewrite of Rufus - create bootable USB drives"
 license = "GPL-3.0-only"

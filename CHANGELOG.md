@@ -5,6 +5,102 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- Partitioned write modes (Disk or ISO image, MBR/GPT) now work on 4Kn
+  devices: all partition and layout math runs in the device's logical
+  sector size (512 or 4096) so MBR/GPT LBAs match the byte offsets the
+  kernel and formatter actually use, and GPT entry arrays occupy fewer
+  sectors on 4Kn. BIOS boot stays 512-only, so 4Kn writes are UEFI-only.
+- Windows To Go parses the source ISO once through the whole boot path
+  instead of three times (write, edition description, BCD lookup).
+- Interface glyphs are drawn from a real SVG icon set rasterized through
+  resvg: toolbar buttons, the image-hash availability badge, the
+  combo-box chevron, the checkbox check mark and the Windows User
+  Experience "?" badge are now anti-aliased vector icons instead of
+  hand-assembled rects and font-drawn marks.
+- The main window and taskbar show the packaged app icon (the 64x64 PNG
+  shipped in the packages, decoded once at startup).
+- The image-hashes dialog fields are click targets: clicking a field
+  copies its digest to the clipboard.
+- Interrupted ISO downloads resume: the body streams into a `.part`
+  file while the SHA-256 is computed in the same pass, a cancelled or
+  failed attempt keeps the partial file, and the next run verifies the
+  bytes already on disk and continues with an HTTP Range request
+  (`--continue-at`). The completed, digest-checked download is then
+  renamed to its final name.
+- Combo boxes are fully keyboard-operable: ArrowUp/ArrowDown walk the
+  rows (with auto-scroll and the keyboard highlight winning over mouse
+  hover), Enter/Space picks, Tab/Shift+Tab move between controls, and
+  unavailable controls are skipped.
+- Right-to-left locales (ar-SA, fa-IR, he-IL) now mirror the whole
+  dialog layout, matching Win32's WS_EX_LAYOUTRTL behaviour: primitives
+  flip, text anchors right, and mouse coordinates are mirrored against
+  the logical width so hit-testing is unchanged.
+- `scripts/check-docs.sh`: documentation consistency checker wired into
+  CI.
+
+### Changed
+
+- Project documentation rewritten and reorganized into `docs/01`–`11`
+  with Mermaid architecture diagrams; README slimmed down
+  accordingly.
+- GUI text that does not fit its box is ellipsized instead of clipped at
+  the frame edge (device names, dropdown rows, version-selection rows,
+  file-browser rows, volume label).
+- Dialog text word-wraps to its measured width: destroy confirmation,
+  hash dialog digests (full SHA-256 now visible), Windows User
+  Experience labels, version-selection prompt, and settings hints no
+  longer overflow their panels in wide locales.
+- Dialog rendering runs in logical pixels and upscales to the physical
+  surface, fixing half-size fonts and misaligned clicks on HiDPI
+  (scale factor != 1) displays.
+- The log panel records progress lines only on phase changes and 5%
+  buckets instead of one line per chunk, uses a ring buffer for the
+  1000-line cap, and clips rows to the panel — a bad-blocks pass no
+  longer floods the log or paints over the buttons.
+- nix 0.26 → 0.32 and dirs 5 → 7; serde_json bumped to 1.0.157 to pick
+  up fixes for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (serde pinned to
+  1.0.228 because 1.0.229 was yanked upstream); 35 crates updated within
+  declared ranges.
+- deb/rpm packages now recommend the DejaVu/Liberation UI fonts so a
+  fresh install does not need a manual font step.
+- cargo-deny license allow-list extended with BSD-2-Clause (pulled in by
+  tiny-skia/usvg/resvg via arrayref).
+- Tree is clippy-clean and rustfmt-formatted.
+
+### Fixed
+
+- Closing the window (CLOSE or the X button) during a write no longer
+  kills the process mid-write: the first press acts like STOP, and the
+  app exits once the worker confirms cancellation.
+- Windows To Go no longer hangs at 0%: `wimlib-imagex apply` progress
+  pipes are drained in background threads (an unread full pipe blocked
+  the child forever), and the child's latest percentage now feeds the
+  progress bar; wimlib's stderr tail is included in failure messages.
+- File-picker cancel is now distinguished from a missing picker:
+  cancelling zenity/kdialog/yad no longer falls through to the next
+  picker or the built-in browser, and cancelling the save-log dialog is
+  silent instead of logging an error.
+- Combo boxes drawn greyed while a write/download runs now actually
+  ignore clicks, so selections can no longer change under an in-flight
+  operation or orphan a running download.
+- Esc closes the built-in file browser like the other modal dialogs.
+- Missing fonts fail fast with an error naming the packages to install
+  instead of opening a blank window; the About dialog links this
+  project's repository instead of upstream Rufus's.
+- Fallback fonts load lazily on first missing glyph instead of eagerly
+  parsing up to 24 fonts (including ~19MB CJK faces) at startup.
+- Text layout (font fallback, kerning, OpenType shaping, bidi
+  reordering) is memoized across frames and glyph rasterization is
+  cached in a coverage atlas, making redraws dramatically cheaper.
+- Bad-blocks pattern fill uses a period-aligned template instead of a
+  byte-by-byte rotation over the whole 32MiB chunk.
+- The curl availability check is memoized instead of spawning
+  `curl --version` before every HTTP request.
+
 ## [0.1.1] - 2026-11-27
 
 ### Added

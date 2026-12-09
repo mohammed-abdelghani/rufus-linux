@@ -31,6 +31,20 @@
     <mediatype>application/x-iso9660-image</mediatype>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-09">
+      <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.2.0</url>
+      <description>
+        <p>Feature release: 4Kn device support, resumable downloads, RTL layout, and a much faster GUI.</p>
+        <ul>
+          <li>Partitioned write modes now support 4Kn devices (UEFI-only)</li>
+          <li>Interrupted ISO downloads resume via HTTP Range; SHA-256 is computed during the transfer</li>
+          <li>Right-to-left locales mirror the full dialog layout</li>
+          <li>Vector SVG icons, keyboard-operable combos, HiDPI fix, window icon</li>
+          <li>Closing during a write cancels cleanly instead of killing the process</li>
+          <li>Windows To Go pipe deadlock fixed; ISO parsed once instead of three times</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-11-27">
       <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.1.1</url>
       <description>
