@@ -30,22 +30,32 @@ Detailed behavior is documented in [Usage](docs/05-usage.md), [CLI reference](do
 
 ## Architecture
 
-```text
-+------------------+        +------------------+
-| CLI (clap)       |        | GUI (winit/X11)  |
-| main.rs          |        | gui/mod.rs       |
-+--------+---------+        +--------+---------+
-         |                           |
-         | parsed Options            | worker thread
-         v                           v
-+--------------------------------------------------+
-| Engine (engine.rs)                               |
-| device checks -> partition table -> filesystem   |
-| -> mount -> copy/format -> boot files -> verify  |
-+--------------------------------------------------+
-| disk.rs mbr.rs gpt.rs fat32.rs iso9660.rs        |
-| bootpatch.rs bcd.rs device.rs download.rs        |
-+--------------------------------------------------+
+```mermaid
+flowchart LR
+    subgraph Frontends["Frontends"]
+        CLI["CLI<br/>main.rs (clap)"]
+        GUI["GUI<br/>gui/mod.rs (winit/X11)"]
+    end
+
+    subgraph Engine["Write engine"]
+        WRITER["engine.rs<br/>partition, format, mount, copy, boot, verify"]
+        DISK["disk.rs<br/>block I/O"]
+    end
+
+    subgraph Support["Parsers and helpers"]
+        TABLES["mbr.rs / gpt.rs"]
+        FS["fat32.rs / iso9660.rs"]
+        BOOT["bootpatch.rs / bcd.rs"]
+        UTILS["device.rs / download.rs / config.rs / locale/"]
+    end
+
+    CLI -->|"parsed Options"| WRITER
+    GUI -->|"worker thread + progress"| WRITER
+    WRITER --> DISK
+    WRITER --> TABLES
+    WRITER --> FS
+    WRITER --> BOOT
+    WRITER --> UTILS
 ```
 
 The CLI and GUI both call the same write engine. The engine handles device checks, partitioning, formatting, mounting, file copying, boot installation, and optional verification. Format-specific parsers and boot patchers remain separate modules so they can be unit tested without devices.
