@@ -37,9 +37,14 @@ use crate::iso9660;
 
 // Rufus "⬇ DOWNLOAD" dialog (official Windows/Linux ISO downloads)
 mod download;
+/// FIX(icons-svg): SVG icon set rasterized with resvg (see icons.rs)
+mod icons;
 
 const W: u32 = 640;
 const COMBO_H: f32 = 24.0;
+/// FIX(icons-svg): toolbar icon raster sizes (logical pixels)
+const ICON_PX: u32 = 16;
+const CHECK_PX: u32 = 18;
 const DD_ITEM_H: f32 = 20.0;
 const GB: u64 = 1024 * 1024 * 1024;
 
@@ -823,6 +828,8 @@ struct App {
     layout_cache: LayoutCache,
     /// FIX(perf-atlas): memoized glyph rasterization shared with the painter
     glyph_cache: GlyphCache,
+    /// FIX(icons-svg): memoized SVG icon bitmaps (kind, scheme, size)
+    icon_cache: icons::IconCache,
 }
 
 enum WorkerMsg {
@@ -978,6 +985,7 @@ impl App {
             frame: Vec::new(),
             layout_cache: RefCell::new(HashMap::new()),
             glyph_cache: RefCell::new(HashMap::new()),
+            icon_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -2974,6 +2982,8 @@ struct Painter<'a> {
     mirror: bool,
     /// FIX(perf-atlas): shared memoization of glyph rasterization
     gcache: &'a GlyphCache,
+    /// FIX(icons-svg): shared memoization of SVG icon rasterization
+    icons: &'a icons::IconCache,
 }
 
 impl<'a> Painter<'a> {
@@ -3259,23 +3269,56 @@ impl<'a> Painter<'a> {
         self.layout(s, size, bold).1
     }
 
-    /// Filled circle.
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
-        // FIX(rtl): mirror the disc centre (see Painter::mirror)
-        let cx = if self.mirror { self.w as f32 - cx } else { cx };
-        let r2 = r * r;
-        for dy in (-(r as i32))..=(r as i32) {
-            for dx in (-(r as i32))..=(r as i32) {
-                let (dx, dy) = (dx as f32, dy as f32);
-                if dx * dx + dy * dy <= r2 {
-                    let x = cx + dx;
-                    let y = cy + dy;
-                    if x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h {
-                        self.buf[y as usize * self.w + x as usize] = color;
-                    }
+    /// FIX(icons-svg): alpha-composite a premultiplied-RGBA bitmap (resvg
+    /// output) over the framebuffer with the standard over operator.
+    /// FIX(rtl): the anchor flips to the mirrored x minus the bitmap width;
+    /// pixels themselves are not mirrored (glyph-like behaviour).
+    fn blit_rgba(&mut self, x: f32, y: f32, bm: &icons::IconBitmap) {
+        let x = if self.mirror {
+            self.w as f32 - x - bm.w as f32
+        } else {
+            x
+        };
+        let x0 = x.round() as i32;
+        let y0 = y.round() as i32;
+        for by in 0..bm.h as i32 {
+            let iy = y0 + by;
+            if iy < 0 || iy as usize >= self.h {
+                continue;
+            }
+            for bx in 0..bm.w as i32 {
+                let ix = x0 + bx;
+                if ix < 0 || ix as usize >= self.w {
+                    continue;
                 }
+                let i = (by as usize * bm.w + bx as usize) * 4;
+                let sa = bm.data[i + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let idx = iy as usize * self.w + ix as usize;
+                let dst = &mut self.buf[idx];
+                let inv = 255 - sa;
+                // premultiplied source: out = src + dst * (1 - a)
+                // tiny-skia stores RGBA (byteorder: RGBA)
+                let sr = bm.data[i] as u32;
+                let sg = bm.data[i + 1] as u32;
+                let sb = bm.data[i + 2] as u32;
+                let dr = (*dst >> 16) & 0xff;
+                let dg = (*dst >> 8) & 0xff;
+                let db = *dst & 0xff;
+                *dst = ((sr + dr * inv / 255) << 16)
+                    | ((sg + dg * inv / 255) << 8)
+                    | (sb + db * inv / 255);
             }
         }
+    }
+
+    /// FIX(icons-svg): fetch (or rasterize) an SVG icon from the shared
+    /// cache and alpha-composite it with its top-left at (x, y).
+    fn blit_icon(&mut self, kind: IconKind, color: u32, px: u32, x: f32, y: f32) {
+        let bm = icons::cached(self.icons, kind, color, px);
+        self.blit_rgba(x, y, &bm);
     }
 
     fn frame(&mut self, r: Rect, c: u32) {
@@ -3443,6 +3486,18 @@ impl App {
         // EnableExtendedLabel parity) — pre-borrow computation like the above
         let mbr_row_state = self.mbr_row_enabled();
         let ext_label_state = self.extended_label_enabled();
+        // FIX(icons-svg): rasterize the SVG glyphs before the painter borrow —
+        // and before the surface borrow too (icon_bitmap takes &self)
+        let disk_icon = self.icon_bitmap(IconKind::Disk, ACCENT, ICON_PX);
+        let bottom_icons: [(std::sync::Arc<icons::IconBitmap>, Widget); 4] = [
+            (IconKind::Globe, Widget::IconGlobe),
+            (IconKind::Info, Widget::IconInfo),
+            (IconKind::Settings, Widget::IconSettings),
+            (IconKind::Log, Widget::IconLog),
+        ]
+        .map(|(k, w)| (self.icon_bitmap(k, ACCENT, ICON_PX), w));
+        let check_on = self.icon_bitmap(IconKind::CheckCircle, ACCENT, CHECK_PX);
+        let check_off = self.icon_bitmap(IconKind::CheckCircle, TEXT_DIS, CHECK_PX);
         let (_ctx, surface) = match (self.ctx.as_mut(), self.surface.as_mut()) {
             (Some(c), Some(s)) => (c, s),
             _ => return,
@@ -3469,6 +3524,7 @@ impl App {
             fonts: fonts.clone(),
             cache: &self.layout_cache,
             gcache: &self.glyph_cache,
+            icons: &self.icon_cache,
             mirror: self.ui.rtl,
         };
         self.ui.widgets.clear();
@@ -3525,7 +3581,7 @@ impl App {
             w: info_w,
             h: COMBO_H + 4.0,
         };
-        Self::draw_icon_button(&mut p, icon_rect, IconKind::Disk, true, self.mouse);
+        Self::draw_icon_button(&mut p, icon_rect, &disk_icon, self.mouse);
         self.ui.widgets.push((icon_rect, Widget::DeviceInfo));
         y += COMBO_H + 8.0;
 
@@ -3578,38 +3634,18 @@ impl App {
         Self::draw_combo(&mut p, boot_rect, &boot_text, enabled, false, self.mouse);
         self.ui.widgets.push((boot_rect, Widget::Combo(DD::Boot)));
         dd_rects.insert(DD::Boot, boot_rect);
-        // blue check circle — in Rufus clicking it opens the image hashes dialog
+        // blue check circle — in Rufus clicking it opens the image hashes dialog.
+        // FIX(icons-svg): the rect-assembled tick became a real SVG badge
+        // (anti-aliased disc + white tick in one asset)
         {
             let cx = m + boot_rect.w + 14.0;
             let cy = y + COMBO_H / 2.0;
             let on = boot_parsed && hash_clickable;
-            p.disc(cx, cy, 9.0, if on { ACCENT } else { TEXT_DIS });
-            p.fill(
-                Rect {
-                    x: cx - 5.0,
-                    y: cy - 1.0,
-                    w: 3.0,
-                    h: 5.0,
-                },
-                FIELD,
-            );
-            p.fill(
-                Rect {
-                    x: cx - 3.0,
-                    y: cy + 1.0,
-                    w: 3.0,
-                    h: 5.0,
-                },
-                FIELD,
-            );
-            p.fill(
-                Rect {
-                    x: cx - 1.0,
-                    y: cy - 3.0,
-                    w: 3.0,
-                    h: 5.0,
-                },
-                FIELD,
+            let check = if on { &check_on } else { &check_off };
+            p.blit_rgba(
+                cx - CHECK_PX as f32 / 2.0,
+                cy - CHECK_PX as f32 / 2.0,
+                check,
             );
             self.ui.widgets.push((
                 Rect {
@@ -4330,22 +4366,14 @@ impl App {
         // STOP button that appears while running, so they yield (Rufus
         // disables the advanced icons during an operation anyway)
         if !running {
-            for (i, (kind, w)) in [
-                (IconKind::Globe, Widget::IconGlobe),
-                (IconKind::Info, Widget::IconInfo),
-                (IconKind::Settings, Widget::IconSettings),
-                (IconKind::Log, Widget::IconLog),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (i, (bm, w)) in bottom_icons.into_iter().enumerate() {
                 let r = Rect {
                     x: m + 132.0 + 8.0 + i as f32 * 32.0,
                     y: btn_y + 2.0,
                     w: 28.0,
                     h: 28.0,
                 };
-                Self::draw_icon_button(&mut p, r, kind, true, self.mouse);
+                Self::draw_icon_button(&mut p, r, &bm, self.mouse);
                 self.ui.widgets.push((r, w));
             }
         }
@@ -4996,9 +5024,16 @@ impl App {
                 TEXT,
                 true,
             );
-            // ? icon
-            p.disc(panel.x + 28.0, panel.y + 70.0, 14.0, ACCENT);
-            p.text(panel.x + 22.0, panel.y + 58.0, "?", 18.0, FIELD, true);
+            // ? icon — FIX(icons-svg): the disc + "?" text became an SVG
+            // badge matching the toolbar icon set
+            const HELP_PX: u32 = 32;
+            p.blit_icon(
+                IconKind::HelpCircle,
+                ACCENT,
+                HELP_PX,
+                panel.x + 28.0 - HELP_PX as f32 / 2.0,
+                panel.y + 70.0 - HELP_PX as f32 / 2.0,
+            );
             p.text(
                 panel.x + 52.0,
                 panel.y + 58.0,
@@ -5420,21 +5455,17 @@ impl App {
         // the label, leaving room for the 6px inset and the arrow zone
         let shown = fit_text(p, text, r.w - 26.0, 12.0);
         p.text(r.x + 6.0, r.y + 5.0, &shown, 12.0, tcolor, false);
-        // dropdown arrow
-        let ax = r.x + r.w - 16.0;
-        let ay = r.y + r.h / 2.0;
-        for i in 0..5 {
-            let w = 9 - i * 2;
-            p.fill(
-                Rect {
-                    x: ax - (w as f32) / 2.0,
-                    y: ay - 3.0 + i as f32,
-                    w: w as f32,
-                    h: 1.0,
-                },
-                if enabled { 0x505050 } else { BORDER_DIS },
-            );
-        }
+        // dropdown arrow — FIX(icons-svg): anti-aliased SVG chevron replaces
+        // the stacked-rect triangle
+        const CHEV_PX: u32 = 12;
+        let c = if enabled { 0x505050 } else { BORDER_DIS };
+        p.blit_icon(
+            IconKind::ChevronDown,
+            c,
+            CHEV_PX,
+            r.x + r.w - 16.0 - CHEV_PX as f32 / 2.0,
+            r.y + r.h / 2.0 - CHEV_PX as f32 / 2.0,
+        );
     }
 
     fn draw_field(p: &mut Painter, r: Rect, text: &str, focused: bool, enabled: bool) {
@@ -5472,7 +5503,9 @@ impl App {
         p.fill(box_rect, if enabled { FIELD } else { 0xF4F4F4 });
         p.frame(box_rect, if enabled { BORDER } else { BORDER_DIS });
         if checked {
-            // Win32-style check mark (filled blue box + white check)
+            // Win32-style check mark (filled blue box + white check) —
+            // FIX(icons-svg): the ✓ text glyph became an SVG check so it
+            // renders identically on every font setup
             p.fill(
                 Rect {
                     x: x + 1.0,
@@ -5482,7 +5515,14 @@ impl App {
                 },
                 ACCENT,
             );
-            p.text(x + 2.0, y - 1.0, "\u{2713}", 12.0, FIELD, true);
+            const CHECK_ITEM_PX: u32 = 10;
+            p.blit_icon(
+                IconKind::Check,
+                FIELD,
+                CHECK_ITEM_PX,
+                x + 1.0 + (13.0 - CHECK_ITEM_PX as f32) / 2.0,
+                y + 2.0 + (13.0 - CHECK_ITEM_PX as f32) / 2.0,
+            );
         }
         let tcolor = if enabled { TEXT } else { TEXT_DIS };
         p.text(x + 22.0, y, text, 13.0, tcolor, false);
@@ -5510,134 +5550,37 @@ impl App {
         p.text(r.x + (r.w - tw) / 2.0, r.y + 9.0, label, 13.0, tc, false);
     }
 
-    fn draw_icon_button(
-        p: &mut Painter,
-        r: Rect,
-        kind: IconKind,
-        enabled: bool,
-        mouse: (f32, f32),
-    ) {
-        let hot = enabled && r.contains(mouse.0, mouse.1);
+    fn draw_icon_button(p: &mut Painter, r: Rect, bm: &icons::IconBitmap, mouse: (f32, f32)) {
+        let hot = r.contains(mouse.0, mouse.1);
         p.fill(r, if hot { BTN_HOVER } else { BG });
-        p.frame(
-            r,
-            if hot {
-                BTN_HOVER_BORDER
-            } else if enabled {
-                BORDER
-            } else {
-                BORDER_DIS
-            },
-        );
-        let c = if enabled { ACCENT } else { TEXT_DIS };
-        let cx = r.x + r.w / 2.0;
-        let cy = r.y + r.h / 2.0;
-        match kind {
-            IconKind::Globe => {
-                // circle + meridian lines
-                p.disc(cx, cy, 8.0, c);
-                p.disc(cx, cy, 6.0, BG);
-                p.fill(
-                    Rect {
-                        x: cx - 7.0,
-                        y: cy,
-                        w: 14.0,
-                        h: 1.0,
-                    },
-                    c,
-                );
-                p.fill(
-                    Rect {
-                        x: cx - 3.0,
-                        y: cy - 7.0,
-                        w: 1.0,
-                        h: 14.0,
-                    },
-                    c,
-                );
-            }
-            IconKind::Disk => {
-                // hard-drive glyph: box + activity dot
-                p.frame(
-                    Rect {
-                        x: cx - 9.0,
-                        y: cy - 6.0,
-                        w: 18.0,
-                        h: 12.0,
-                    },
-                    c,
-                );
-                p.fill(
-                    Rect {
-                        x: cx - 6.0,
-                        y: cy - 1.0,
-                        w: 8.0,
-                        h: 2.0,
-                    },
-                    c,
-                );
-                p.disc(cx + 6.0, cy, 1.5, c);
-            }
-            IconKind::Info => {
-                p.text(cx - 3.0, cy - 8.0, "i", 14.0, c, true);
-            }
-            IconKind::Settings => {
-                // slider-style settings glyph
-                for (i, kx) in [0.0, 5.0, 2.0].into_iter().enumerate() {
-                    let ly = cy - 6.0 + i as f32 * 6.0;
-                    p.fill(
-                        Rect {
-                            x: cx - 8.0,
-                            y: ly,
-                            w: 16.0,
-                            h: 1.5,
-                        },
-                        c,
-                    );
-                    p.fill(
-                        Rect {
-                            x: cx - 8.0 + kx,
-                            y: ly - 2.5,
-                            w: 4.0,
-                            h: 6.0,
-                        },
-                        c,
-                    );
-                }
-            }
-            IconKind::Log => {
-                p.frame(
-                    Rect {
-                        x: cx - 7.0,
-                        y: cy - 8.0,
-                        w: 14.0,
-                        h: 16.0,
-                    },
-                    c,
-                );
-                for i in 0..3 {
-                    p.fill(
-                        Rect {
-                            x: cx - 5.0,
-                            y: cy - 5.0 + i as f32 * 4.0,
-                            w: 10.0,
-                            h: 1.0,
-                        },
-                        c,
-                    );
-                }
-            }
+        p.frame(r, if hot { BTN_HOVER_BORDER } else { BORDER });
+        // FIX(icons-svg): the anti-aliased SVG bitmap replaces the
+        // rect-and-disc glyphs; centred inside the button
+        if bm.w > 0 {
+            p.blit_rgba(
+                r.x + (r.w - bm.w as f32) / 2.0,
+                r.y + (r.h - bm.h as f32) / 2.0,
+                bm,
+            );
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum IconKind {
     Globe,
     Disk,
     Info,
     Settings,
     Log,
+    /// FIX(icons-svg): the image-hash availability badge (blue disc + tick)
+    CheckCircle,
+    /// FIX(icons-svg): combo-box dropdown arrow (replaces stacked rects)
+    ChevronDown,
+    /// FIX(icons-svg): white check drawn inside the accent checkbox box
+    Check,
+    /// FIX(icons-svg): "?" badge in the Windows User Experience dialog
+    HelpCircle,
 }
 
 #[cfg(test)]
@@ -5656,6 +5599,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // plain Latin: one glyph per char, positive advance
@@ -5690,6 +5634,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: true,
         };
         // a rect at the logical left edge paints at the right edge
@@ -5745,6 +5690,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         let max_w = 200.0;
@@ -5773,6 +5719,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &gcache,
+                icons: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // shaped Arabic + Latin mix exercises both layout paths
@@ -5841,6 +5788,7 @@ mod tests {
                 fonts: fonts.clone(),
                 cache: &cache,
                 gcache: &gcache,
+                icons: &RefCell::new(HashMap::new()),
                 mirror: false,
             };
             p.text(10.0, 5.0, "Copying ISO files 42%", 13.0, TEXT, false);
@@ -5855,6 +5803,7 @@ mod tests {
             fonts: fonts.clone(),
             cache: &cache,
             gcache: &gcache,
+                icons: &RefCell::new(HashMap::new()),
             mirror: false,
         }
         .layout("Copying ISO files 42%", 13.0, false)
@@ -5942,6 +5891,7 @@ mod tests {
                 fonts: fonts.clone(),
                 cache: &cache,
                 gcache: &gcache,
+                icons: &RefCell::new(HashMap::new()),
                 mirror: false,
             };
             p.text(
@@ -5971,6 +5921,7 @@ mod tests {
                 fonts,
                 cache: &cache,
                 gcache: &gcache,
+                icons: &RefCell::new(HashMap::new()),
                 mirror: false,
             };
             p.text(
@@ -5997,6 +5948,7 @@ mod tests {
             fonts,
             cache: &cache,
             gcache: &RefCell::new(HashMap::new()),
+            icons: &RefCell::new(HashMap::new()),
             mirror: false,
         };
         // the sk-SK destroy warning (a real translation, the longest line in
