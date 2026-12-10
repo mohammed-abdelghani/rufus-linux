@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 description = "Development tasks for rufus-linux (e2e test harness, doc generators)"
+license = "GPL-3.0-only"
 
 # Own workspace root: this crate is deliberately NOT a member of the main
 # package so `cargo build/test/clippy` in the repository root never builds it.

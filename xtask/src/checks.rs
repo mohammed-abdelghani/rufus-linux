@@ -50,7 +50,8 @@ pub fn parse_sfdisk_dump(text: &str) -> TableDump {
             sector_size = v.trim().parse().unwrap_or(512);
             continue;
         }
-        if l.starts_with('#') || l.is_empty() || l.starts_with("device:") || l.starts_with("unit:") {
+        if l.starts_with('#') || l.is_empty() || l.starts_with("device:") || l.starts_with("unit:")
+        {
             continue;
         }
         // partition line: "/dev/xxxN : start=..., size=..., type=..., ..."
@@ -61,22 +62,15 @@ pub fn parse_sfdisk_dump(text: &str) -> TableDump {
             }
             let devname = namepart.trim();
             // trailing partition number
-            let index: u32 = devname
-                .rsplit(|c: char| c.is_ascii_digit() == false)
-                .next()
-                .and_then(|_| {
-                    devname
-                        .chars()
-                        .rev()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>()
-                        .parse()
-                        .ok()
-                })
-                .unwrap_or(parts.len() as u32 + 1);
+            let digits: String = devname
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let index: u32 = digits.parse().unwrap_or(parts.len() as u32 + 1);
             let get = |key: &str| -> Option<String> {
                 let pat = format!("{key}=");
                 rest.split(',')
@@ -92,7 +86,10 @@ pub fn parse_sfdisk_dump(text: &str) -> TableDump {
             let ptype = get("type").unwrap_or_default();
             let bootable = rest.contains("bootable");
             // GPT name field: name="..."
-            let name = get("name").unwrap_or_default().trim_matches('"').to_string();
+            let name = get("name")
+                .unwrap_or_default()
+                .trim_matches('"')
+                .to_string();
             parts.push(PartEntry {
                 index,
                 start,
@@ -238,18 +235,15 @@ sector-size: 512
         fs::write(&golden, "scheme=dps sector-size=512\n").unwrap();
         let dump = "label: dos\nsector-size: 512\n\n/dev/vda1 : start= 2048, size= 100, type=83, bootable\n";
         assert!(compare_golden(dump, &golden).is_err());
-        fs::write(
-            &golden,
-            dump_to_golden(&parse_sfdisk_dump(dump)),
-        )
-        .unwrap();
+        fs::write(&golden, dump_to_golden(&parse_sfdisk_dump(dump))).unwrap();
         assert!(compare_golden(dump, &golden).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn extract_dump_markers() {
-        let serial = "noise\nE2E::DUMP-BEGIN\nlabel: dos\n/dev/vda1 : start=1\nE2E::DUMP-END\ntail\n";
+        let serial =
+            "noise\nE2E::DUMP-BEGIN\nlabel: dos\n/dev/vda1 : start=1\nE2E::DUMP-END\ntail\n";
         let d = extract_dump(serial).unwrap();
         assert!(d.contains("label: dos"));
         assert!(!d.contains("E2E::"));

@@ -72,7 +72,11 @@ fn tool_version(tool: &str) -> String {
         .arg("--version")
         .output()
         .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok().or_else(|| String::from_utf8(o.stderr).ok()))
+        .and_then(|o| {
+            String::from_utf8(o.stdout)
+                .ok()
+                .or_else(|| String::from_utf8(o.stderr).ok())
+        })
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
         .unwrap_or_else(|| format!("{tool} not found"))
 }
@@ -200,10 +204,7 @@ impl Qmp {
 
     /// Human-monitor-command passthrough (screendump, device_del, ...).
     pub fn hmp(&mut self, command: &str) -> Result<()> {
-        self.cmd(
-            "human-monitor-command",
-            json!({"command-line": command}),
-        )?;
+        self.cmd("human-monitor-command", json!({"command-line": command}))?;
         Ok(())
     }
 

@@ -32,7 +32,9 @@ pub struct HardwareReport {
 
 pub fn load_hardware_reports(dir: &Path) -> Vec<(String, HardwareReport)> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else { return out };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
@@ -40,7 +42,13 @@ pub fn load_hardware_reports(dir: &Path) -> Vec<(String, HardwareReport)> {
         }
         if let Ok(text) = fs::read_to_string(&p) {
             if let Ok(r) = serde_json::from_str::<HardwareReport>(&text) {
-                out.push((p.file_name().unwrap_or_default().to_string_lossy().to_string(), r));
+                out.push((
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                    r,
+                ));
             }
         }
     }
@@ -90,7 +98,7 @@ pub fn generate(report: &Report, hw_dir: &Path, out_path: &Path) -> Result<()> {
     if hw.is_empty() {
         s.push_str(
             "No real-hardware reports yet. Community reports welcome — see \
-             [TESTING.md](TESTING.md#submitting-a-hardware-report).\n",
+             [Testing](TESTING.md#submitting-a-hardware-report).\n",
         );
     } else {
         s.push_str("| date | tester | version | machine | firmware | USB device | ISO | settings | result | notes |\n");
@@ -98,9 +106,20 @@ pub fn generate(report: &Report, hw_dir: &Path, out_path: &Path) -> Result<()> {
         for (_, r) in &hw {
             s.push_str(&format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-                r.date, r.tester, r.rufus_version, r.machine_model, r.firmware,
-                r.usb_device, r.iso, r.settings, r.result,
-                if r.log_file.is_empty() { r.notes.clone() } else { format!("{} (log: {})", r.notes, r.log_file) }
+                r.date,
+                r.tester,
+                r.rufus_version,
+                r.machine_model,
+                r.firmware,
+                r.usb_device,
+                r.iso,
+                r.settings,
+                r.result,
+                if r.log_file.is_empty() {
+                    r.notes.clone()
+                } else {
+                    format!("{} (log: {})", r.notes, r.log_file)
+                }
             ));
         }
     }

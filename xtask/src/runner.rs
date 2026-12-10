@@ -157,8 +157,15 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Render the guest job script for a scenario.
-fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>) -> String {
+/// Render the guest job script for a scenario. `image_path` is the
+/// resolved on-disk file (manifest ISO or derived fixture); `entry` is the
+/// manifest record when one exists (used for the spot-hash file).
+fn render_job_script(
+    sc: &Scenario,
+    _ctx: &Ctx,
+    image_path: Option<&Path>,
+    entry: Option<&iso::ImageEntry>,
+) -> String {
     let target = crate::scenario::guest_dev(sc.device);
     let fs = sc.fs.map(|f| match f {
         crate::scenario::Fs::Fat32 => "fat32",
@@ -170,16 +177,15 @@ fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>)
         crate::scenario::Scheme::Gpt => "gpt",
     });
 
-    // image wiring: the input media is a CD-ROM; the guest script resolves
-    // which /dev/srN is the image (the one that is not the job disk) and
-    // symlinks it with a proper extension so the engine's extension-based
-    // kind detection sees iso/img correctly
-    let image_link = match (&sc.image, image) {
-        (Some(_), Some(entry)) => {
-            let ext = if entry.raw { "img" } else { "iso" };
+    // image wiring: the input media is attached as a second virtio-blk
+    // drive; the guest script symlinks it with a proper extension so the
+    // engine's extension-based kind detection sees iso/img correctly
+    let image_link = match image_path {
+        Some(p) => {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("iso");
             format!("/tmp/image.{ext}")
         }
-        _ => String::new(),
+        None => String::new(),
     };
     // the input image is a second virtio-blk drive attached AFTER the
     // target device, so it is always /dev/vda — except when the target
@@ -207,7 +213,7 @@ fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>)
         args.push(mode.into());
     }
     if let Some(s) = scheme {
-        if s == "gpt" {
+        if s == "gpt" && !sc.flags.iter().any(|f| f == "--gpt") {
             args.push("--gpt".into());
         }
     }
@@ -236,13 +242,14 @@ fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>)
         args.push("--yes".into());
     }
 
-    // fsck command for the main partition
+    // fsck command for the main partition; failures dump the tool output
+    // so the report shows *why* the filesystem check failed
     let fsck = match fs {
         Some("fat32") => {
-            "fsck.vfat -n \"$PART\" >/dev/null 2>&1 \\\n      && echo \"E2E::CHECK fsck-main PASS vfat clean\" \\\n      || echo \"E2E::CHECK fsck-main FAIL vfat errors\""
+            "fsck.vfat -n \"$PART\" >/tmp/fsck.out 2>&1 \\\n      && echo \"E2E::CHECK fsck-main PASS vfat clean\" \\\n      || { echo \"E2E::CHECK fsck-main FAIL vfat errors\"; sed 's/^/FSCK::/' /tmp/fsck.out | tail -10; }"
         }
         Some("exfat") => {
-            "fsck.exfat -n \"$PART\" >/dev/null 2>&1 \\\n      && echo \"E2E::CHECK fsck-main PASS exfat clean\" \\\n      || echo \"E2E::CHECK fsck-main FAIL exfat errors\""
+            "fsck.exfat -n \"$PART\" >/tmp/fsck.out 2>&1 \\\n      && echo \"E2E::CHECK fsck-main PASS exfat clean\" \\\n      || { echo \"E2E::CHECK fsck-main FAIL exfat errors\"; sed 's/^/FSCK::/' /tmp/fsck.out | tail -10; }"
         }
         Some("ntfs") => {
             // no reliable read-only NTFS fsck; verify by mounting ro instead
@@ -252,32 +259,35 @@ fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>)
     };
 
     // pre-steps for special scenarios
-    let pre_steps = if sc
-        .env
-        .iter()
-        .any(|(k, _)| k == "E2E_FAKE_ROOT_MOUNT")
-    {
+    let pre_steps = if sc.env.iter().any(|(k, _)| k == "E2E_FAKE_ROOT_MOUNT") {
         // put a mount for the *target* device on /boot/efi so the engine's
         // system-disk refusal triggers (src == dev in /proc/mounts)
-        "mkdir -p /boot/efi\nmkfs.ext4 -q -F \"$TARGET\" && mount -t ext4 \"$TARGET\" /boot/efi".to_string()
+        "mkdir -p /boot/efi\nmkfs.ext4 -q -F \"$TARGET\" && mount -t ext4 \"$TARGET\" /boot/efi"
+            .to_string()
     } else {
         String::new()
     };
 
-    // reduced PATH hides helpers living in /usr/sbin (missing-helper test)
-    let reduced_path = sc
-        .env
-        .iter()
-        .any(|(k, _)| k == "E2E_REDUCED_PATH");
-    let path_line = if reduced_path {
-        "export PATH=/bin"
-    } else {
-        "export PATH=/usr/sbin:/sbin:/usr/bin:/bin"
-    };
+    // E2E_HIDE_TOOLS=a,b,c removes helper binaries from every location the
+    // engine's find_tool() searches, simulating missing optional tools
+    let mut hide = String::new();
+    if let Some((_, v)) = sc.env.iter().find(|(k, _)| k == "E2E_HIDE_TOOLS") {
+        for t in v.split(',') {
+            let t = t.trim();
+            if !t.is_empty() {
+                hide.push_str(&format!(
+                    "rm -f /usr/sbin/{t} /sbin/{t} /usr/local/sbin/{t} /usr/bin/{t} /bin/{t}\n"
+                ));
+            }
+        }
+    }
 
     let mut s = JOB_SCRIPT.to_string();
     let stdin_escaped = stdin_data.replace('\\', "\\\\").replace('\n', "\\n");
-    s = s.replace("__PRE_STEPS__", &format!("{path_line}\n{pre_steps}"));
+    s = s.replace(
+        "__PRE_STEPS__",
+        &format!("export PATH=/usr/sbin:/sbin:/usr/bin:/bin\n{pre_steps}{hide}"),
+    );
     s = s.replace("__TARGET__", target);
     s = s.replace("__IMAGE_LINK__", &image_link);
     s = s.replace("__IMAGE_DEV__", &image_dev);
@@ -291,7 +301,10 @@ fn render_job_script(sc: &Scenario, _ctx: &Ctx, image: Option<&iso::ImageEntry>)
             "0"
         },
     );
-    s = s.replace("__SPOT_FILE__", image.and_then(|e| e.spot_file.as_deref()).unwrap_or(""));
+    s = s.replace(
+        "__SPOT_FILE__",
+        entry.and_then(|e| e.spot_file.as_deref()).unwrap_or(""),
+    );
     s = s.replace("__SPOT_SHA__", "__SPOT_SHA_VALUE__"); // filled by caller post-render
     s = s.replace("__EXPECT_ERROR__", sc.expect_error.as_deref().unwrap_or(""));
     s = s.replace("__STDIN_DATA__", &stdin_escaped);
@@ -313,6 +326,7 @@ fn mode_flag(m: Mode) -> Option<&'static str> {
 }
 
 /// Build the full QEMU argv for a write-stage VM.
+#[allow(clippy::too_many_arguments)]
 fn build_qemu_argv(
     ctx: &Ctx,
     sc: &Scenario,
@@ -352,14 +366,18 @@ fn build_qemu_argv(
                 "-device".into(),
                 "qemu-xhci,id=xhci".into(),
                 "-device".into(),
-                "usb-storage,drive=tgt,bus=xhci.0,removable=on,id=usbstick,serial=E2E00000001".into(),
+                "usb-storage,drive=tgt,bus=xhci.0,removable=on,id=usbstick,serial=E2E00000001"
+                    .into(),
             ]);
         }
         DeviceKind::Nvme => {
             a.extend(["-device".into(), "nvme,drive=tgt,serial=E2E00000001".into()]);
         }
         DeviceKind::Virtio => {
-            a.extend(["-device".into(), "virtio-blk-pci,drive=tgt,serial=E2E00000001".into()]);
+            a.extend([
+                "-device".into(),
+                "virtio-blk-pci,drive=tgt,serial=E2E00000001".into(),
+            ]);
         }
         DeviceKind::Virtio4k => {
             a.extend([
@@ -447,7 +465,9 @@ fn extract_block<'a>(serial: &'a str, begin: &str, end: &str) -> Option<&'a str>
 /// Resolve the on-disk path for a scenario image, preparing derived
 /// fixtures (raw .img / .img.gz / corrupt ISO) in the cache as needed.
 fn resolve_image(ctx: &Ctx, sc: &Scenario, run_dir: &Path) -> Result<Option<PathBuf>> {
-    let Some(sel) = &sc.image else { return Ok(None) };
+    let Some(sel) = &sc.image else {
+        return Ok(None);
+    };
     match sel.id.as_str() {
         "corrupt-iso" => {
             // truncated copy of the alpine ISO: first 1 MiB only
@@ -487,7 +507,11 @@ fn resolve_image(ctx: &Ctx, sc: &Scenario, run_dir: &Path) -> Result<Option<Path
         }
         id => {
             let entry = iso::find_image(&ctx.manifest, id)?;
-            Ok(Some(iso::ensure_image(entry, &ctx.cache.join("isos"), ctx.offline)?))
+            Ok(Some(iso::ensure_image(
+                entry,
+                &ctx.cache.join("isos"),
+                ctx.offline,
+            )?))
         }
     }
 }
@@ -522,7 +546,10 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
     // ---- skip conditions (each with an explicit reason) ----
     if let Some(fix) = &sc.needs_fixture {
         let have = match fix.as_str() {
-            "windows-synthetic-iso" => ctx.repo.join("tests/e2e/fixtures/windows-synthetic.iso").exists(),
+            "windows-synthetic-iso" => ctx
+                .repo
+                .join("tests/e2e/fixtures/windows-synthetic.iso")
+                .exists(),
             "qemu-mmc-emulation" => false, // no QEMU x86 MMC/SD model -> mmcblk0
             _ => false,
         };
@@ -532,7 +559,9 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         }
     }
     for tool in &sc.needs_tools {
-        let found = guest::tool_on_path(tool) || Path::new(&format!("/usr/sbin/{tool}")).exists() || Path::new(&format!("/sbin/{tool}")).exists();
+        let found = guest::tool_on_path(tool)
+            || Path::new(&format!("/usr/sbin/{tool}")).exists()
+            || Path::new(&format!("/sbin/{tool}")).exists();
         if !found {
             res.skip_reason = Some(format!("helper '{tool}' not installed on host"));
             finish!(Status::Skip);
@@ -545,17 +574,19 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         let expected = crate::scenario::guest_dev(sc.device);
         let protected = ["/dev/sr0", "/dev/sr1", "/dev/sr2", "/dev/sr3"];
         if let Err(e) = SafetyGuard::check_guest_device(expected, &protected, expected) {
-            res.checks.push(CheckResult { name: "safety-guard".into(), ok: false, detail: format!("{e}") });
+            res.checks.push(CheckResult {
+                name: "safety-guard".into(),
+                ok: false,
+                detail: format!("{e}"),
+            });
             res.failing_check = Some("safety-guard".into());
             finish!(Status::Fail);
         }
     }
 
-    if sc.device == DeviceKind::HostLoop {
-        if libc_euid() != 0 {
-            res.skip_reason = Some("host loop-device writes require root".into());
-            finish!(Status::Skip);
-        }
+    if sc.device == DeviceKind::HostLoop && libc_euid() != 0 {
+        res.skip_reason = Some("host loop-device writes require root".into());
+        finish!(Status::Skip);
     }
 
     // ---- prepare run dir ----
@@ -564,12 +595,20 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         let _ = fs::remove_dir_all(&run_dir);
     }
     if let Err(e) = fs::create_dir_all(&run_dir) {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("cannot create run dir: {e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("cannot create run dir: {e}"),
+        });
         res.failing_check = Some("setup".into());
         finish!(Status::Fail);
     }
     if let Err(e) = ctx.guard.check_host_path(run_dir.to_str().unwrap_or("")) {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("safety guard: {e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("safety guard: {e}"),
+        });
         res.failing_check = Some("setup".into());
         finish!(Status::Fail);
     }
@@ -601,11 +640,16 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
     let target_img = run_dir.join("target.img");
     if let Err(e) = fs::OpenOptions::new()
         .create(true)
+        .truncate(true)
         .write(true)
         .open(&target_img)
         .and_then(|f| f.set_len(sc.size_mib * 1024 * 1024))
     {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("target image: {e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("target image: {e}"),
+        });
         res.failing_check = Some("setup".into());
         finish!(Status::Fail);
     }
@@ -621,13 +665,20 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
     let job_dir = job_stage.join("job");
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join(".e2e-job"), "1\n").unwrap();
-    let entry = sc.image.as_ref().and_then(|s| iso::find_image(&ctx.manifest, &s.id).ok());
-    let mut script = render_job_script(sc, ctx, entry);
+    let entry = sc
+        .image
+        .as_ref()
+        .and_then(|s| iso::find_image(&ctx.manifest, &s.id).ok());
+    let mut script = render_job_script(sc, ctx, image_path.as_deref(), entry);
     script = script.replace("__SPOT_SHA_VALUE__", &spot_sha);
     fs::write(job_dir.join("init-job.sh"), &script).unwrap();
     let job_cpio = run_dir.join("job.cpio");
     if let Err(e) = guest::write_job_cpio(&job_stage, &job_cpio) {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("job cpio: {e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("job cpio: {e}"),
+        });
         res.failing_check = Some("setup".into());
         finish!(Status::Fail);
     }
@@ -643,7 +694,11 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         Ok(())
     })();
     if let Err(e) = cat_res {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("initramfs concat: {e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("initramfs concat: {e}"),
+        });
         res.failing_check = Some("setup".into());
         finish!(Status::Fail);
     }
@@ -652,7 +707,14 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
     let serial = run_dir.join("serial.log");
     let qmp_sock = run_dir.join("qmp.sock");
     let argv = build_qemu_argv(
-        ctx, sc, &target_img, &combined_initrd, image_path.as_deref(), &serial, &qmp_sock, "",
+        ctx,
+        sc,
+        &target_img,
+        &combined_initrd,
+        image_path.as_deref(),
+        &serial,
+        &qmp_sock,
+        "",
     );
     let mut cmd = Command::new(qemu::QEMU_BIN);
     cmd.args(&argv)
@@ -662,18 +724,22 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            res.checks.push(CheckResult { name: "qemu".into(), ok: false, detail: format!("spawn: {e}") });
+            res.checks.push(CheckResult {
+                name: "qemu".into(),
+                ok: false,
+                detail: format!("spawn: {e}"),
+            });
             res.failing_check = Some("qemu".into());
             finish!(Status::Fail);
         }
     };
-    let mut vm = Vm { child, qmp: qemu::Qmp::connect(&qmp_sock).ok() };
+    let mut vm = Vm {
+        child,
+        qmp: qemu::Qmp::connect(&qmp_sock).ok(),
+    };
 
     // optional chaos: delete the target device mid-write
-    let chaos = sc
-        .env
-        .iter()
-        .any(|(k, _)| k == "E2E_CHAOS_DEVICE_DEL");
+    let chaos = sc.env.iter().any(|(k, _)| k == "E2E_CHAOS_DEVICE_DEL");
     if chaos {
         // watch the serial log for write progress, then device_del
         let serial_c = serial.clone();
@@ -689,7 +755,11 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
                         return;
                     }
                     // delete once the copy/format phase is underway
-                    if text.contains("] ") && (text.contains("Copying") || text.contains("Formatting") || text.contains("partition")) {
+                    if text.contains("] ")
+                        && (text.contains("Copying")
+                            || text.contains("Formatting")
+                            || text.contains("partition"))
+                    {
                         std::thread::sleep(Duration::from_secs(2));
                         if let Ok(mut q) = qemu::Qmp::connect(&sock) {
                             let _ = q.hmp("device_del usb0");
@@ -711,7 +781,9 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
             detail: format!("write stage exceeded {}s", ctx.write_timeout.as_secs()),
         });
         res.failing_check = Some("timeout".into());
-        res.log_tail = fs::read_to_string(&serial).ok().map(|s| log_tail(&s, None, 50));
+        res.log_tail = fs::read_to_string(&serial)
+            .ok()
+            .map(|s| log_tail(&s, None, 50));
         res.artifacts.push("serial.log".into());
         finish!(Status::Fail);
     }
@@ -750,8 +822,7 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
 
     // expected error substring for failing scenarios
     if let Some(want) = &sc.expect_error {
-        let hay = format!("{serial_text}");
-        if hay.contains(want.as_str()) {
+        if serial_text.contains(want.as_str()) {
             res.checks.push(CheckResult {
                 name: "error-message".into(),
                 ok: true,
@@ -853,40 +924,91 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
             Some(crate::scenario::Target::SecureBoot) => "secureboot",
         };
         let outcome = qemu::boot_check(&target_img, fw, &run_dir, ctx.accel, ctx.boot_timeout);
-        match outcome {
-            qemu::BootOutcome::Progressed { dumps } => {
-                res.artifacts.extend(dumps.iter().map(|d| d.clone()));
-                res.checks.push(CheckResult {
-                    name: "boot-verify".into(),
-                    ok: true,
-                    detail: format!("firmware handed off to bootloader ({fw}, emulated)"),
-                });
-            }
-            qemu::BootOutcome::Stalled { dumps } => {
-                res.artifacts.extend(dumps.iter().map(|d| d.clone()));
-                res.checks.push(CheckResult {
-                    name: "boot-verify".into(),
-                    ok: false,
-                    detail: format!("no firmware handoff detected ({fw}, emulated)"),
-                });
+        // NTFS targets boot through the trailing UEFI:NTFS partition. Whether
+        // the OS then boots depends on the *image's* bootloader being able to
+        // read NTFS (Alpine's GRUB has no NTFS module and stops at a grub>
+        // shell — an image limitation, not a write defect). For NTFS we
+        // verify what the tool is responsible for: firmware -> UEFI:NTFS ->
+        // image bootloader, detected via serial markers.
+        let ntfs_boot = sc.fs == Some(crate::scenario::Fs::Ntfs)
+            && sc.expect_boot == crate::scenario::BootExpect::Progress;
+        if sc.expect_boot == crate::scenario::BootExpect::Rejected {
+            // unsigned media must be refused: a firmware handoff means the
+            // write produced bootable unsigned code — a failure; no
+            // handoff is the expected rejection
+            let dumps: Vec<String> = match &outcome {
+                qemu::BootOutcome::Progressed { dumps } | qemu::BootOutcome::Stalled { dumps } => {
+                    dumps.clone()
+                }
+                qemu::BootOutcome::Unavailable(_) => Vec::new(),
+            };
+            res.artifacts.extend(dumps);
+            let (ok, detail) = match &outcome {
+                qemu::BootOutcome::Progressed { .. } => (
+                    false,
+                    "unsigned media booted under Secure Boot firmware".to_string(),
+                ),
+                qemu::BootOutcome::Stalled { .. } => (
+                    true,
+                    "firmware refused unsigned media (no boot handoff, emulated)".to_string(),
+                ),
+                qemu::BootOutcome::Unavailable(r) => (true, format!("NOT RUN: {r}")),
+            };
+            res.checks.push(CheckResult {
+                name: "boot-verify".into(),
+                ok,
+                detail,
+            });
+            if !ok {
                 res.failing_check = Some("boot-verify".into());
             }
-            qemu::BootOutcome::Unavailable(reason) => {
-                res.checks.push(CheckResult {
-                    name: "boot-verify".into(),
-                    ok: true,
-                    detail: format!("NOT RUN: {reason}"),
-                });
+        } else if ntfs_boot {
+            let bs = fs::read_to_string(run_dir.join("boot-serial.log")).unwrap_or_default();
+            let chainloaded = bs.contains("UEFI:NTFS") && bs.contains("Launching");
+            if let qemu::BootOutcome::Progressed { dumps } | qemu::BootOutcome::Stalled { dumps } =
+                &outcome
+            {
+                res.artifacts.extend(dumps.iter().cloned());
             }
-        }
-        // Secure Boot rejection cannot be pixel-verified; keep the dumps
-        // as artifacts and record an explicit not-run check.
-        if sc.expect_boot == crate::scenario::BootExpect::Rejected {
             res.checks.push(CheckResult {
-                name: "secureboot-reject".into(),
-                ok: true,
-                detail: "NOT RUN automatically: unsigned media must be rejected; screendumps attached for manual review".into(),
+                name: "boot-verify".into(),
+                ok: chainloaded,
+                detail: if chainloaded {
+                    "UEFI:NTFS chainloaded the image bootloader (OS boot depends on image NTFS support)".into()
+                } else {
+                    "UEFI:NTFS chainload not observed in boot serial log".into()
+                },
             });
+            if !chainloaded {
+                res.failing_check = Some("boot-verify".into());
+            }
+        } else {
+            match outcome {
+                qemu::BootOutcome::Progressed { dumps } => {
+                    res.artifacts.extend(dumps.iter().cloned());
+                    res.checks.push(CheckResult {
+                        name: "boot-verify".into(),
+                        ok: true,
+                        detail: format!("firmware handed off to bootloader ({fw}, emulated)"),
+                    });
+                }
+                qemu::BootOutcome::Stalled { dumps } => {
+                    res.artifacts.extend(dumps.iter().cloned());
+                    res.checks.push(CheckResult {
+                        name: "boot-verify".into(),
+                        ok: false,
+                        detail: format!("no firmware handoff detected ({fw}, emulated)"),
+                    });
+                    res.failing_check = Some("boot-verify".into());
+                }
+                qemu::BootOutcome::Unavailable(reason) => {
+                    res.checks.push(CheckResult {
+                        name: "boot-verify".into(),
+                        ok: true,
+                        detail: format!("NOT RUN: {reason}"),
+                    });
+                }
+            }
         }
     }
 
@@ -911,14 +1033,26 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
 /// Compute the expected SHA-256 of the manifest spot file by extracting it
 /// from the ISO on the host (isoinfo/xorriso, no root needed).
 fn spot_sha_for(ctx: &Ctx, sc: &Scenario, iso_path: &Path) -> String {
-    let Some(entry) = sc.image.as_ref().and_then(|s| iso::find_image(&ctx.manifest, &s.id).ok()) else {
+    let Some(entry) = sc
+        .image
+        .as_ref()
+        .and_then(|s| iso::find_image(&ctx.manifest, &s.id).ok())
+    else {
         return String::new();
     };
-    let Some(rel) = &entry.spot_file else { return String::new() };
+    let Some(rel) = &entry.spot_file else {
+        return String::new();
+    };
     // extract via isoinfo (mkisofs package) — Rock Ridge path without leading '/'
     let rel_no_slash = rel.trim_start_matches('/');
     let out = Command::new("isoinfo")
-        .args(["-i", &iso_path.to_string_lossy(), "-R", "-x", &format!("/{rel_no_slash}")])
+        .args([
+            "-i",
+            &iso_path.to_string_lossy(),
+            "-R",
+            "-x",
+            &format!("/{rel_no_slash}"),
+        ])
         .output();
     if let Ok(o) = out {
         if o.status.success() && !o.stdout.is_empty() {
@@ -952,11 +1086,16 @@ fn run_host_loop(
     let target_img = run_dir.join("target.img");
     if let Err(e) = fs::OpenOptions::new()
         .create(true)
+        .truncate(true)
         .write(true)
         .open(&target_img)
         .and_then(|f| f.set_len(sc.size_mib * 1024 * 1024))
     {
-        res.checks.push(CheckResult { name: "setup".into(), ok: false, detail: format!("{e}") });
+        res.checks.push(CheckResult {
+            name: "setup".into(),
+            ok: false,
+            detail: format!("{e}"),
+        });
         res.failing_check = Some("setup".into());
         res.status = Status::Fail;
         res.duration_secs = start.elapsed().as_secs_f64();
@@ -968,7 +1107,11 @@ fn run_host_loop(
         .arg(&target_img)
         .output();
     let Ok(out) = out else {
-        res.checks.push(CheckResult { name: "losetup".into(), ok: false, detail: "losetup failed".into() });
+        res.checks.push(CheckResult {
+            name: "losetup".into(),
+            ok: false,
+            detail: "losetup failed".into(),
+        });
         res.status = Status::Fail;
         res.duration_secs = start.elapsed().as_secs_f64();
         return res;
@@ -1018,7 +1161,10 @@ fn run_host_loop(
     res.checks.push(CheckResult {
         name: "write-rc".into(),
         ok: rc_ok == (sc.expect_rc == 0),
-        detail: format!("host write exit {:?}", status.as_ref().ok().and_then(|s| s.code())),
+        detail: format!(
+            "host write exit {:?}",
+            status.as_ref().ok().and_then(|s| s.code())
+        ),
     });
     if !rc_ok {
         res.failing_check = Some("write-rc".into());

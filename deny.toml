@@ -25,3 +25,10 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
 ]
+
+[advisories]
+# rustybuzz is flagged unmaintained (RUSTSEC-2026-0206), not vulnerable.
+# It is used only for GUI text shaping; the upstream alternative
+# (harfrust) is a separate migration tracked on the roadmap. Ignored
+# here so `cargo deny check` stays meaningful for real advisories.
+ignore = ["RUSTSEC-2026-0206"]

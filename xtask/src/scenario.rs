@@ -148,7 +148,14 @@ pub fn guest_dev(kind: DeviceKind) -> &'static str {
 }
 
 /// Base ISO-contents scenarios: mode x scheme x fs x firmware target.
-fn iso_matrix(images: &[&str], device: DeviceKind, with_secure_boot: bool) -> Vec<Scenario> {
+/// `regular` emits the plain target matrix; `secure_boot` emits only the
+/// Secure-Boot-rejection variants.
+fn iso_matrix(
+    images: &[&str],
+    device: DeviceKind,
+    regular: bool,
+    secure_boot: bool,
+) -> Vec<Scenario> {
     let mut out = Vec::new();
     for img in images {
         for scheme in [Scheme::Mbr, Scheme::Gpt] {
@@ -160,6 +167,9 @@ fn iso_matrix(images: &[&str], device: DeviceKind, with_secure_boot: bool) -> Ve
                     _ => &[Target::Uefi],
                 };
                 for &target in targets {
+                    if !regular {
+                        continue;
+                    }
                     let id = format!(
                         "iso-{}-{}-{}-{}-{}",
                         img,
@@ -179,7 +189,12 @@ fn iso_matrix(images: &[&str], device: DeviceKind, with_secure_boot: bool) -> Ve
                         flags: Vec::new(),
                         env: vec![],
                         size_mib: 512,
-                        expect_boot: BootExpect::Progress,
+                        // exFAT has no OVMF driver — firmware cannot hand off,
+                        // so there is nothing to verify beyond the write
+                        expect_boot: match fs {
+                            Fs::Exfat if target == Target::Uefi => BootExpect::None,
+                            _ => BootExpect::Progress,
+                        },
                         needs_tools: fs_tools(fs),
                         needs_fixture: None,
                         expect_rc: 0,
@@ -187,7 +202,7 @@ fn iso_matrix(images: &[&str], device: DeviceKind, with_secure_boot: bool) -> Ve
                         notes: String::new(),
                     });
                 }
-                if with_secure_boot {
+                if secure_boot {
                     // standard distro ISOs are unsigned -> firmware must reject
                     let id = format!(
                         "iso-{}-{}-{}-secureboot-{}",
@@ -207,7 +222,12 @@ fn iso_matrix(images: &[&str], device: DeviceKind, with_secure_boot: bool) -> Ve
                         flags: vec![],
                         env: vec![],
                         size_mib: 512,
-                        expect_boot: BootExpect::Rejected,
+                        // exFAT volumes are unreadable to OVMF anyway, so a
+                        // "rejection" would be vacuous — skip the boot check
+                        expect_boot: match fs {
+                            Fs::Exfat => BootExpect::None,
+                            _ => BootExpect::Rejected,
+                        },
                         needs_tools: fs_tools(fs),
                         needs_fixture: None,
                         expect_rc: 0,
@@ -266,11 +286,16 @@ pub fn generate(quick: bool) -> Vec<Scenario> {
 
     // ---- ISO contents mode ----
     // quick: one small ISO (alpine) x both schemes x all FS x BIOS+UEFI on USB
-    out.extend(iso_matrix(&["alpine"], DeviceKind::Usb, false));
+    out.extend(iso_matrix(&["alpine"], DeviceKind::Usb, true, false));
     // UEFI+SecureBoot expectation on a representative subset
-    out.extend(iso_matrix(&["alpine"], DeviceKind::Usb, true));
+    out.extend(iso_matrix(&["alpine"], DeviceKind::Usb, false, true));
     if !quick {
-        out.extend(iso_matrix(&["debian-netinst", "ubuntu"], DeviceKind::Usb, true));
+        out.extend(iso_matrix(
+            &["debian-netinst", "ubuntu"],
+            DeviceKind::Usb,
+            true,
+            true,
+        ));
         // NVMe + virtio-blk device coverage (MBR/FAT32 and GPT/exFAT)
         for kind in [DeviceKind::Nvme, DeviceKind::Virtio] {
             for scheme in [Scheme::Mbr, Scheme::Gpt] {
@@ -372,7 +397,12 @@ pub fn generate(quick: bool) -> Vec<Scenario> {
             needs_fixture: None,
             expect_rc: 0,
             expect_error: None,
-            ..base("feat-badblocks-1", &["--badblocks", "1"], 256, "1-pass destructive bad-blocks test")
+            ..base(
+                "feat-badblocks-1",
+                &["--badblocks", "1"],
+                256,
+                "1-pass destructive bad-blocks test",
+            )
         });
         if !quick {
             v.push(base(
@@ -611,7 +641,8 @@ pub fn generate(quick: bool) -> Vec<Scenario> {
         needs_fixture: Some("qemu-mmc-emulation".into()),
         expect_rc: 0,
         expect_error: None,
-        notes: "no QEMU x86 device produces mmcblk0; needs real hardware or custom QEMU machine".into(),
+        notes: "no QEMU x86 device produces mmcblk0; needs real hardware or custom QEMU machine"
+            .into(),
     });
 
     // ---- safety / refusal scenarios (all expect_rc != 0 or special handling) ----
@@ -732,7 +763,7 @@ pub fn generate(quick: bool) -> Vec<Scenario> {
         device: DeviceKind::Usb,
         image: iso("alpine"),
         flags: vec![],
-        env: vec![("E2E_REDUCED_PATH".into(), "1".into())],
+        env: vec![("E2E_HIDE_TOOLS".into(), "mkfs.ntfs".into())],
         size_mib: 512,
         expect_boot: BootExpect::None,
         needs_tools: vec![],

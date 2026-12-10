@@ -157,7 +157,14 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
     }
     if o.list {
         for s in &scenarios {
-            println!("{:<42} {:?} {:?} dev={:?} img={:?}", s.id, s.mode, s.fs, s.device, s.image.as_ref().map(|i| i.id.clone()));
+            println!(
+                "{:<42} {:?} {:?} dev={:?} img={:?}",
+                s.id,
+                s.mode,
+                s.fs,
+                s.device,
+                s.image.as_ref().map(|i| i.id.clone())
+            );
         }
         println!("{} scenarios", scenarios.len());
         return Ok(());
@@ -185,13 +192,17 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
 
     // environment
     let accel = qemu::detect_accel();
-    println!("e2e accel: {} (qemu: {})", accel.name(), qemu::qemu_version());
+    println!(
+        "e2e accel: {} (qemu: {})",
+        accel.name(),
+        qemu::qemu_version()
+    );
     let commit = git_commit();
     let env = qemu::env_info(accel, &rufus_version(&commit), &commit);
 
     // initramfs (built once, cached)
-    let initramfs = guest::ensure_initramfs(&cache, &rufus_bin)
-        .context("building e2e initramfs")?;
+    let initramfs =
+        guest::ensure_initramfs(&cache, &rufus_bin).context("building e2e initramfs")?;
     println!("initramfs: {}", initramfs.display());
 
     let kernel = guest::host_kernel()?;
@@ -227,7 +238,9 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
     };
 
     let report_dir = o.report_dir.unwrap_or_else(|| {
-        cache.join("reports").join(format!("run-{}", std::process::id()))
+        cache
+            .join("reports")
+            .join(format!("run-{}", std::process::id()))
     });
     std::fs::create_dir_all(&report_dir)?;
 

@@ -72,9 +72,9 @@ fn copy_libs(root: &Path, bin: &Path) -> Result<()> {
         // formats: "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x...)"
         //          "/lib64/ld-linux-x86-64.so.2 (0x...)"
         let path = if let Some((_, rest)) = line.split_once("=>") {
-            rest.trim().split_whitespace().next().unwrap_or("")
+            rest.split_whitespace().next().unwrap_or("")
         } else {
-            line.trim().split_whitespace().next().unwrap_or("")
+            line.split_whitespace().next().unwrap_or("")
         };
         if path.starts_with('/') && Path::new(path).exists() {
             copy_to(Path::new(path), &root.join(path.trim_start_matches('/')))?;
@@ -128,7 +128,6 @@ sync
 poweroff -f
 "#;
 
-
 /// Pack a per-scenario job directory into a small cpio archive that the
 /// runner concatenates onto the base initramfs. `stage` must contain a
 /// `job/` subtree (job/init-job.sh, ...).
@@ -151,7 +150,10 @@ pub fn ensure_initramfs(cache_dir: &Path, rufus_bin: &Path) -> Result<PathBuf> {
         .map(|t| format!("{t:?}"))
         .unwrap_or_default();
     let stamp_data = format!("v6\n{krel}\n{}\n{bin_fp}\n", rufus_bin.display());
-    if out.exists() && stamp.exists() && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_data.as_str()) {
+    if out.exists()
+        && stamp.exists()
+        && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_data.as_str())
+    {
         return Ok(out);
     }
 
@@ -186,7 +188,10 @@ pub fn ensure_initramfs(cache_dir: &Path, rufus_bin: &Path) -> Result<PathBuf> {
     if modules_src.exists() {
         copy_tree(&modules_src, &root.join("lib/modules").join(&krel))?;
     } else {
-        bail!("kernel modules for {krel} not found at {}", modules_src.display());
+        bail!(
+            "kernel modules for {krel} not found at {}",
+            modules_src.display()
+        );
     }
 
     fs::write(root.join("init"), INIT_SCRIPT)?;

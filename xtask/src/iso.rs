@@ -139,7 +139,10 @@ pub fn ensure_image(entry: &ImageEntry, cache_dir: &Path, offline: bool) -> Resu
         }
         // corrupt cache entry: remove and re-download (unless offline)
         if offline {
-            bail!("cached {} has wrong SHA-256 and --offline was given", dest.display());
+            bail!(
+                "cached {} has wrong SHA-256 and --offline was given",
+                dest.display()
+            );
         }
         fs::remove_file(&dest)?;
     }

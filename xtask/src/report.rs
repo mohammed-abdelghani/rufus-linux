@@ -111,18 +111,13 @@ fn chrono_like_now() -> String {
 
 pub fn write_json(rep: &Report, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(
-        dir.join("report.json"),
-        serde_json::to_string_pretty(rep)?,
-    )?;
+    fs::write(dir.join("report.json"), serde_json::to_string_pretty(rep)?)?;
     Ok(())
 }
 
 pub fn write_junit(rep: &Report, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
-    let mut x = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n",
-    );
+    let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n");
     let mut cases = String::new();
     for r in &rep.results {
         let name = xml_escape(&r.id);
@@ -227,7 +222,11 @@ pub fn write_md(rep: &Report, dir: &Path) -> Result<()> {
     fs::write(dir.join("report.md"), &md)?;
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
         use std::io::Write;
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(summary) {
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(summary)
+        {
             let _ = f.write_all(md.as_bytes());
         }
     }
