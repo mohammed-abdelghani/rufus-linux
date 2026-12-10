@@ -13,7 +13,7 @@ mod iso9660;
 mod locale;
 mod mbr;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -38,7 +38,7 @@ enum Cmd {
     },
     /// Write an image to a device (ISO contents mode or raw DD mode)
     Write {
-        /// device path, e.g. /dev/sdb
+        /// device path, e.g. /dev/sdb — or a regular file with --target-file
         device: String,
         /// image file (iso/img/bin/gz/wim) — not needed for --mode non-bootable
         image: Option<PathBuf>,
@@ -88,6 +88,12 @@ enum Cmd {
         /// allow overwriting a device that hosts the root filesystem (DANGEROUS)
         #[arg(long)]
         force: bool,
+        /// treat <device> as a regular image file: attach it to a loop
+        /// device, write to that, then detach. Intended for testing and
+        /// automation (e.g. the e2e harness); block-device writes remain
+        /// the normal path. Requires the same privileges as a device write.
+        #[arg(long)]
+        target_file: bool,
         /// write mode: auto | disk-image | non-bootable | freedos
         #[arg(long, default_value = "auto")]
         mode: String,
@@ -371,12 +377,21 @@ fn main() -> Result<()> {
             no_autorun,
             yes,
             force,
+            target_file,
             mode,
             fs,
             image_option,
             wim_index,
         }) => {
-            let dev = resolve_device(&device);
+            // --target-file: the "device" is a regular file the caller
+            // created; attach it to a loop device for the duration of the
+            // write (the engine needs real partition device nodes).
+            let loop_attach = if target_file {
+                Some(LoopAttachment::attach(std::path::Path::new(&device))?)
+            } else {
+                None
+            };
+            let dev = resolve_device(loop_attach.as_ref().map(|l| l.dev.as_str()).unwrap_or(&device));
             let write_mode = match mode.as_str() {
                 "non-bootable" => engine::WriteMode::NonBootable,
                 "freedos" => engine::WriteMode::FreeDos,
@@ -507,6 +522,53 @@ fn main() -> Result<()> {
             println!("Done.");
             Ok(())
         }
+    }
+}
+
+/// A loop device attached to a harness-owned image file for `--target-file`.
+/// Detached on drop, success or failure.
+struct LoopAttachment {
+    dev: String,
+}
+
+impl LoopAttachment {
+    fn attach(file: &std::path::Path) -> Result<Self> {
+        let md = std::fs::metadata(file)
+            .with_context(|| format!("--target-file: cannot stat {}", file.display()))?;
+        if !md.is_file() {
+            anyhow::bail!(
+                "--target-file requires a regular file, got {}",
+                file.display()
+            );
+        }
+        if md.len() == 0 {
+            anyhow::bail!("--target-file: {} is empty", file.display());
+        }
+        let out = std::process::Command::new("losetup")
+            .args(["-f", "-P", "--show", "--direct-io=on"])
+            .arg(file)
+            .output()
+            .context("losetup not found or failed (needed for --target-file)")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "losetup failed for {}: {}",
+                file.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let dev = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !dev.starts_with("/dev/loop") {
+            anyhow::bail!("losetup returned unexpected device '{dev}'");
+        }
+        Ok(LoopAttachment { dev })
+    }
+}
+
+impl Drop for LoopAttachment {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("losetup")
+            .args(["-d", &self.dev])
+            .status();
     }
 }
 
