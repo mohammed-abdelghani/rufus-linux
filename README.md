@@ -13,9 +13,11 @@ The project is intended for users who need to create installation or recovery me
 
 ## Project status and verification
 
-The repository is a single Rust crate; the package version is defined in `Cargo.toml` and reported by `--version`. The current documentation records the state verified in this repository: source build, formatting, clippy, unit tests, license check, CLI inspection commands, ISO parsing, FAT32 file formatting, BCD generation, and GUI process launch under X11 and Wayland.
+The repository is a single Rust crate; the package version is defined in `Cargo.toml` and reported by `--version`. The current documentation records the state verified in this repository: source build, formatting, clippy, unit tests, license check, CLI inspection commands, ISO parsing, FAT32 file formatting, BCD generation, GUI process launch under X11 and Wayland, and the emulated end-to-end suite described below.
 
-Physical block-device writes, real USB boot tests, Windows installation, Windows To Go boot, hardware bad-blocks testing, and live network downloads were not executed in this documentation pass. See [Validation on real environments](docs/validation-on-real-environments.md) for the checks that require disposable hardware or virtual machines.
+Every release is automatically tested in emulated environments (QEMU with SeaBIOS/OVMF, including a Secure Boot firmware variant) across supported modes, partition schemes and filesystems; see [Test results](docs/TEST-RESULTS.md) for the latest generated report. Real-hardware testing is community-driven: see the table in [Test results](docs/TEST-RESULTS.md#real-hardware-tests-submitted-by-testers). If you tested on your hardware, please submit a report — see [Testing](docs/TESTING.md#submitting-a-hardware-report).
+
+Physical writes to real USB devices, real USB boot tests, Windows installation, Windows To Go boot, hardware bad-blocks testing, and live network downloads are not covered by automation. See [Validation on real environments](docs/validation-on-real-environments.md) for the checks that require disposable hardware or virtual machines, and [Safety and trust](docs/SAFETY.md) for which guarantees are verified by tests.
 
 ## Features
 
@@ -123,9 +125,10 @@ cargo clippy -- -D warnings
 cargo test
 cargo deny check licenses
 ./scripts/check-docs.sh
+cargo xtask e2e            # emulated end-to-end matrix (needs QEMU)
 ```
 
-Expected result: all commands exit successfully. The unit tests do not require root or real block devices.
+Expected result: all commands exit successfully. The unit tests do not require root or real block devices; the e2e suite runs the real binary inside QEMU guests — see [Testing](docs/TESTING.md).
 
 ## Repository layout
 
@@ -138,7 +141,9 @@ Expected result: all commands exit successfully. The unit tests do not require r
 ├── packaging/            desktop entry, icon, AppStream metadata
 ├── docs/                 project documentation
 ├── scripts/              repository checks
-├── .github/              CI, release workflow, issue templates
+├── tests/                e2e fixtures, goldens, hardware reports
+├── xtask/                e2e harness crate (cargo xtask)
+├── .github/              CI, e2e and release workflows, issue templates
 ├── Cargo.toml            package metadata and dependencies
 ├── Cargo.lock            locked dependency graph
 ├── deny.toml             cargo-deny license allow-list
@@ -200,6 +205,9 @@ rufus-linux writes partition tables, formats filesystems, flashes raw images, an
 | [Licensing](docs/10-licensing.md) | code, asset, dependency, and release license notes |
 | [Glossary](docs/11-glossary.md) | project and boot-media terminology |
 | [Validation on real environments](docs/validation-on-real-environments.md) | hardware and virtual-machine checks not run in this pass |
+| [Testing](docs/TESTING.md) | how to run the unit and e2e suites, read reports, add scenarios |
+| [Safety and trust](docs/SAFETY.md) | verified safety guarantees, privilege model, known gaps |
+| [Test results](docs/TEST-RESULTS.md) | generated emulated results and submitted hardware reports |
 | [Third-party assets and their provenance](ASSETS.md) | bundled asset sources and licenses |
 | [Changelog](CHANGELOG.md) | release history |
 | [Contributing](CONTRIBUTING.md) | contribution rules |

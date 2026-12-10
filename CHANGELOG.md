@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `cargo xtask e2e`: an end-to-end suite that runs the real binary inside
+  QEMU guests (host kernel + initramfs) against virtual USB/NVMe/virtio
+  disks, checks partition tables against golden files, filesystem
+  integrity, file hashes and BIOS/UEFI/Secure Boot handoff, and emits
+  JSON/Markdown/JUnit reports. See docs/TESTING.md.
+- `write --target-file`: attach a regular file to a loop device for the
+  duration of a write, for automation and testing.
+- Hardware-test-report issue template, JSON schema and converter
+  (`scripts/hardware-report.py`) feeding docs/TEST-RESULTS.md.
+
+### Fixed
+
+- BIOS GRUB2 installs failed with "core.img length is not
+  sector-aligned" whenever the image (or the bundled asset) shipped an
+  unpadded core.img; the file is now zero-padded to the sector boundary
+  on the target volume.
+- ISO writes with NTFS/exFAT and BIOS boot enabled ran the whole
+  partition/format/copy pipeline and then failed at the boot stage;
+  the combination is now refused before the disk is touched (these
+  targets boot through UEFI:NTFS only).
+
 ### Changed
 
 - The GUI no longer relaunches itself through `pkexec`: the interface
