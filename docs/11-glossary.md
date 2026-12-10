@@ -26,4 +26,4 @@
 | WIM | Windows Imaging Format; Windows installation image processed by `wimlib-imagex`. |
 | Windows To Go | Windows feature for running Windows from external media; implemented as a dedicated write mode. |
 | WUE | Windows User Experience; optional unattend.xml customizations for Windows installs. |
-| XWayland | X11 compatibility layer used when running the GUI on Wayland sessions. |
+| XWayland | X11 compatibility layer used as a fallback when the GUI runs on Wayland sessions without a Wayland display. |

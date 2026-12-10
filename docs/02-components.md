@@ -30,6 +30,16 @@ The CLI converts `--mode`, `--image-option`, `--badblocks`, `--disk-id`, `--pers
 - `badblocks_test`: destructive pattern write/read verification.
 - `install_boot`, `install_grub2`, `install_syslinux`: BIOS/UEFI boot installation.
 
+All partitioned pipelines run their layout math in the device's logical
+sector size (512 B on regular media, 4096 B on 4Kn drives; 1024/2048 B are
+accepted by the same code paths). MBR/GPT LBAs, the 1 MiB alignment
+quantum, CHS track alignment, trailing-partition placement, FAT32
+`bytes_per_sector`, and every byte offset scale accordingly. BIOS boot
+installers (syslinux, GRUB2 i386-pc, FreeDOS, the NTFS partition boot
+record) stay 512-byte-only because BIOS int13 cannot read larger sectors;
+on 4Kn media the write completes UEFI-only (FAT32/ESP or the UEFI:NTFS
+trailing partition).
+
 Important types:
 
 - `Options`: filesystem, partition scheme, label, verification, persistence, write mode, bad-blocks selector, Rufus MBR/disk ID, autorun, timestamps.

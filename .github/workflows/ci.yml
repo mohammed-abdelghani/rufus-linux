@@ -43,6 +43,48 @@ jobs:
       - name: Check documentation
         run: ./scripts/check-docs.sh
 
+  # Mirrors the x86_64 leg of release.yml so a broken zigbuild/glibc-floor
+  # configuration is caught on every PR instead of at tag time. The cross
+  # targets are only exercised by the release workflow itself.
+  release-build:
+    runs-on: ubuntu-latest
+    env:
+      GLIBC_FLOOR: "2.17"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install X11 development libraries
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
+
+      - name: Install Zig and cargo-zigbuild
+        run: |
+          set -euxo pipefail
+          ZIG_VERSION="0.17.1"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/zig.tar.xz -C "$HOME"
+          echo "$HOME/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
+
+      - name: Build with glibc floor
+        run: |
+          set -euxo pipefail
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-L /usr/lib/x86_64-linux-gnu"
+          cargo zigbuild --release --locked --target "x86_64-unknown-linux-gnu.${GLIBC_FLOOR}"
+
+          BIN="target/x86_64-unknown-linux-gnu/release/rufus-linux"
+          MAX_GLIBC="$(readelf -W -V "$BIN" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/.*GLIBC_//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+          if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
+            echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is ${GLIBC_FLOOR}" >&2
+            exit 1
+          fi
+          echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
+
   audit:
     runs-on: ubuntu-latest
     continue-on-error: true

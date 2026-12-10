@@ -46,7 +46,7 @@ Microsoft Windows downloads require network access to Microsoft's download endpo
 
 ## GUI validation
 
-Launch the GUI under X11 or XWayland:
+Launch the GUI on X11 or a native Wayland session:
 
 ```sh
 rufus-linux gui
