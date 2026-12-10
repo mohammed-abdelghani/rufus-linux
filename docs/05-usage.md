@@ -95,7 +95,7 @@ Open the GUI, use the SELECT split button, and choose the download entry. Window
 2. Select a device from the device combo.
 3. Select an image through SELECT, the recent-files menu, or the download dialog.
 4. Choose partition scheme, target system, filesystem, and advanced options.
-5. Press START and confirm the destructive-operation dialog.
+5. Press START and confirm the destructive-operation dialog. The write itself runs in a `helper-write` child elevated through `pkexec`, so the GUI window stays unprivileged; the polkit prompt appears at this point.
 6. Use STOP to cancel a running write.
 
 GUI settings persist in `~/.config/rufus-linux/settings.json`; the session log is written to `~/.config/rufus-linux/rufus.log`.

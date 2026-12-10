@@ -56,7 +56,7 @@ rufus-linux --help
 rufus-linux write --help
 ```
 
-Write operations require root or `pkexec`. The GUI attempts a `pkexec` relaunch when started without root. `RUFUS_LINUX_NOROOT=1` disables that relaunch for debugging; writes will still fail without privileges.
+Write operations require root or `pkexec`. The GUI itself runs unprivileged: START spawns a short-lived `helper-write` child through `pkexec`, so only the write process is elevated. `RUFUS_LINUX_NOROOT=1` disables the `pkexec` elevation for debugging; writes will still fail without privileges.
 
 ## Verification commands
 

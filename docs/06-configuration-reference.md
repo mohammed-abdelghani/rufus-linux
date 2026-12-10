@@ -5,8 +5,8 @@
 | Variable | Meaning | Default |
 |---|---|---|
 | `RUST_LOG` | tracing filter for diagnostic logs | `info` |
-| `RUFUS_LINUX_NOROOT` | when set, prevents the GUI from relaunching through `pkexec`; intended for debugging | unset |
-| `HOME` | used for settings/log paths, GUI relaunch environment, and download defaults | system value |
+| `RUFUS_LINUX_NOROOT` | when set, the GUI spawns the write helper directly instead of through `pkexec`; intended for debugging | unset |
+| `HOME` | used for settings/log paths and download defaults | system value |
 | `XDG_CONFIG_HOME` | controls the config directory through `dirs::config_dir()` | platform default |
 | `LANG`, `LC_ALL`, `LC_MESSAGES` | used for GUI language detection when no locale is saved or forced | system locale |
 | `USER` | used for Windows User Experience unattend defaults | system user |

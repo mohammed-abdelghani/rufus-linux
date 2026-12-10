@@ -1,6 +1,7 @@
 //! Write engine: orchestrates wipe -> partition -> format -> mount -> copy -> boot.
 
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,13 +49,13 @@ pub enum ImageKind {
     Raw, // .img/.bin/.gz/dd-able image -> raw write
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum PartitionScheme {
     Mbr,
     Gpt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FsKind {
     Fat32,
     Ntfs,
@@ -76,7 +77,7 @@ impl FsKind {
 /// overwritten — exactly like the original Rufus check.
 ///
 /// The variants mirror the entries of Rufus's "Number of passes" combobox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BadBlocksTest {
     #[default]
     Disabled,
@@ -177,7 +178,7 @@ pub fn sanitize_fat_label(label: &str) -> String {
     out.trim_end().to_string()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Options {
     pub fs: FsKind,
     pub scheme: PartitionScheme,
@@ -243,7 +244,7 @@ impl Default for Options {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Progress {
     pub phase: String,
     pub done: u64,
@@ -259,7 +260,7 @@ struct BootTarget<'a> {
 }
 
 /// Which write pipeline to run (Rufus boot-selection modes).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum WriteMode {
     /// write the ISO/image contents (default)
     DiskImage,
@@ -272,7 +273,7 @@ pub enum WriteMode {
 }
 
 /// Rufus "Windows User Experience" customization flags.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WueOptions {
     /// Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0
     pub bypass_tpm: bool,
