@@ -1,0 +1,239 @@
+name: E2E
+
+# End-to-end tests: rufus-linux runs inside QEMU guests (host kernel +
+# initramfs) against virtual USB/NVMe/virtio disks, then the written images
+# are boot-checked under SeaBIOS/OVMF. Everything is labeled "Emulated
+# (QEMU)" — see docs/TESTING.md.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "quick = PR-sized matrix, full = every scenario"
+        required: true
+        default: "quick"
+        type: choice
+        options: [quick, full]
+      filter:
+        description: "scenario id substring filter (empty = all)"
+        required: false
+        default: ""
+      keep-artifacts:
+        description: "keep per-scenario disk images as artifacts"
+        required: false
+        default: false
+        type: boolean
+  release:
+    types: [published]
+  schedule:
+    # nightly full matrix
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REPORT_DIR: tests/e2e/reports
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: iso
+            filter: "iso-"
+          - shard: features
+            filter: "feat-"
+          - shard: raw-nonboot-freedos
+            filter: "raw-"
+          - shard: modes
+            filter: "nonbootable"
+          - shard: freedos
+            filter: "freedos"
+          - shard: safety
+            filter: "safety-"
+          - shard: failure
+            filter: "failure-"
+          - shard: devices
+            filter: "device-"
+          - shard: misc
+            filter: "wtg-"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install X11 development libraries
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
+
+      - name: Install e2e guest + verification tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y \
+            qemu-system-x86 ovmf seabios \
+            dosfstools ntfs-3g exfatprogs wimtools \
+            e2fsprogs util-linux genisoimage xorriso \
+            cpio gzip curl file
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache ISOs and initramfs
+        uses: actions/cache@v4
+        with:
+          path: |
+            tests/e2e/cache/isos
+            tests/e2e/cache/initramfs-*
+            tests/e2e/cache/*.stamp
+          key: e2e-media-${{ hashFiles('tests/e2e/manifest.json') }}-${{ runner.os }}
+          restore-keys: e2e-media-
+
+      - name: Detect acceleration
+        id: accel
+        run: |
+          if [ -w /dev/kvm ]; then
+            echo "mode=KVM" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=TCG (no /dev/kvm on this runner)" >> "$GITHUB_OUTPUT"
+          fi
+          cat /proc/cpuinfo | grep -m1 "model name" || true
+
+      - name: Build rufus-linux
+        run: cargo build --release --locked
+
+      - name: Run e2e shard (${{ matrix.shard }})
+        env:
+          FILTER: ${{ github.event.inputs.filter }}
+        run: |
+          set -o pipefail
+          # a dispatch --filter applies to the whole matrix; only the first
+          # shard executes it so scenarios are not run 8 times
+          if [ -n "${{ github.event.inputs.filter }}" ] && [ "${{ matrix.shard }}" != "iso" ]; then
+            echo "filtered dispatch: skipping shard ${{ matrix.shard }}"
+            exit 0
+          fi
+          MODE="${{ github.event.inputs.mode || 'quick' }}"
+          if [ "$MODE" = "full" ] || [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "release" ]; then
+            MODE="full"
+          else
+            MODE="quick"
+          fi
+          FILTER_ARGS=(--mode "$MODE")
+          # dispatch filter overrides the shard filter
+          if [ -n "$FILTER" ]; then
+            cargo xtask e2e --mode "$MODE" --filter "$FILTER" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
+          else
+            cargo xtask e2e --mode "$MODE" --filter "${{ matrix.filter }}" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
+          fi
+
+      - name: Upload shard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report-${{ matrix.shard }}
+          path: ${{ env.REPORT_DIR }}/${{ matrix.shard }}/
+          if-no-files-found: warn
+
+  e2e-summary:
+    name: e2e summary + docs
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install X11 development libraries
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
+
+      - name: Download shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-report-*
+          path: reports-shards
+
+      - name: Merge shard reports
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path("reports-shards")
+          merged = {"generated_at": "", "mode": "", "env": {}, "totals": {"total":0,"passed":0,"failed":0,"skipped":0}, "results": []}
+          env_seen = False
+          for d in sorted(root.iterdir()):
+              for rj in d.rglob("report.json"):
+                  rep = json.loads(rj.read_text())
+                  if not env_seen and rep.get("env"):
+                      merged["env"] = rep["env"]; merged["mode"] = rep.get("mode",""); env_seen = True
+                  for k in ("total","passed","failed","skipped"):
+                      merged["totals"][k] += rep["totals"].get(k,0)
+                  merged["results"].extend(rep.get("results",[]))
+          out = pathlib.Path("tests/e2e/reports/merged")
+          out.mkdir(parents=True, exist_ok=True)
+          (out/"report.json").write_text(json.dumps(merged, indent=2))
+          print(f"merged: {merged['totals']}")
+          PY
+
+      - name: Regenerate docs/TEST-RESULTS.md
+        run: |
+          cargo xtask docs --report tests/e2e/reports/merged/report.json --out docs/TEST-RESULTS.md
+          git diff --stat docs/TEST-RESULTS.md || true
+
+      - name: Upload merged report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report-merged
+          path: tests/e2e/reports/merged/
+
+      - name: Post report comment on PR
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const dir = 'tests/e2e/reports/merged';
+            let body = '## rufus-linux e2e report\n\n';
+            try {
+              body += fs.readFileSync(dir + '/report.md', 'utf8');
+            } catch (e) {
+              body += '_report.md not found — see workflow artifacts_\n';
+            }
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const bot = comments.find(c => c.user.type === 'Bot' && c.body.includes('rufus-linux e2e report'));
+            if (bot) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: bot.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            }
+
+      - name: Fail if any shard failed
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          total_fail = 0
+          for rj in pathlib.Path("tests/e2e/reports/merged").rglob("report.json"):
+              rep = json.loads(rj.read_text())
+              total_fail += rep.get("totals",{}).get("failed",0)
+          print(f"total failed scenarios: {total_fail}")
+          sys.exit(1 if total_fail else 0)
+          PY
