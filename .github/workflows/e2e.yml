@@ -121,6 +121,20 @@ jobs:
       - name: Build rufus-linux
         run: cargo build --release --locked
 
+      - name: Stage readable kernel for QEMU guests
+        # Azure kernels on GitHub runners are mode 600 root:root; QEMU runs
+        # unprivileged and cannot open them. Copy to a readable location and
+        # point the harness at it via E2E_KERNEL.
+        run: |
+          KREL=$(uname -r)
+          sudo chmod -R a+rX "/lib/modules/$KREL" 2>/dev/null || true
+          if [ ! -r "/boot/vmlinuz-$KREL" ]; then
+            sudo cp "/boot/vmlinuz-$KREL" "$RUNNER_TEMP/vmlinuz"
+            sudo chmod 644 "$RUNNER_TEMP/vmlinuz"
+            echo "E2E_KERNEL=$RUNNER_TEMP/vmlinuz" >> "$GITHUB_ENV"
+            echo "staged kernel: $RUNNER_TEMP/vmlinuz"
+          fi
+
       - name: Run e2e shard (${{ matrix.shard }})
         env:
           FILTER: ${{ github.event.inputs.filter }}

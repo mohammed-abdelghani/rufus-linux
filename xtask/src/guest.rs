@@ -34,10 +34,25 @@ const TOOLS: &[&str] = &[
 
 /// Locate the host kernel matching the running kernel.
 pub fn host_kernel() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("E2E_KERNEL") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Ok(p);
+        }
+        bail!("E2E_KERNEL={} is not a file", p.display());
+    }
     let k = format!("/boot/vmlinuz-{}", kernel_release()?);
     let p = PathBuf::from(&k);
-    if p.exists() {
+    // exists() is not enough: on some distros (e.g. Azure kernels on GitHub
+    // runners) the file is mode 600 root:root and QEMU cannot open it.
+    if p.is_file() && fs::File::open(&p).is_ok() {
         Ok(p)
+    } else if p.exists() {
+        bail!(
+            "kernel image {k} is not readable by this user — copy it somewhere \
+             readable (e.g. `sudo cp {k} /tmp/ && sudo chmod 644 /tmp/vmlinuz`) \
+             and set E2E_KERNEL to the copy"
+        )
     } else {
         bail!("kernel image {k} not found — the e2e guest needs the running kernel")
     }
