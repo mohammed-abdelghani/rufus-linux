@@ -1003,6 +1003,23 @@ impl Engine {
         image_path: &Path,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<()> {
+        // BIOS boot files can only be installed on a FAT volume — NTFS and
+        // exFAT targets boot through the trailing UEFI:NTFS partition and
+        // are UEFI-only (same restriction as Rufus). Refuse before touching
+        // the disk instead of failing after the wipe.
+        if !self.options.efi_only
+            && matches!(self.options.fs, FsKind::Ntfs | FsKind::Exfat)
+        {
+            let name = match self.options.fs {
+                FsKind::Ntfs => "NTFS",
+                FsKind::Exfat => "exFAT",
+                FsKind::Fat32 => unreachable!(),
+            };
+            bail!(
+                "{name} targets require UEFI boot (UEFI:NTFS) — select UEFI-only \
+                 mode or the FAT32 file system for BIOS boot"
+            );
+        }
         // 1. open ISO and get info
         progress(Progress {
             phase: "inspect".into(),
@@ -2782,6 +2799,21 @@ impl Engine {
                 std::fs::create_dir_all(dir)?;
             }
             std::fs::write(&core_path, GRUB2_CORE).context("failed to write core.img")?;
+        }
+        // core.img must occupy whole 512-byte sectors on the volume — some
+        // images (and our bundled asset) ship it unpadded. Zero-pad to the
+        // sector boundary so the FAT sector map and the blocklist patch
+        // line up; the trailing bytes are never executed by GRUB.
+        let core_len = std::fs::metadata(&core_path)?.len();
+        let pad = (512 - core_len % 512) % 512;
+        if pad > 0 {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&core_path)
+                .with_context(|| format!("failed to pad {}", core_path.display()))?;
+            f.write_all(&vec![0u8; pad as usize])?;
+            f.sync_all()?;
         }
         let core_sectors = std::fs::metadata(&core_path)?.len().div_ceil(512);
         flush_file_tree(&core_path, mnt);
