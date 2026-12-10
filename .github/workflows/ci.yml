@@ -43,6 +43,16 @@ jobs:
       - name: Check documentation
         run: ./scripts/check-docs.sh
 
+      # the e2e harness is a separate crate (xtask/) — keep it clean too
+      - name: xtask formatting
+        run: cargo fmt --check --manifest-path xtask/Cargo.toml
+
+      - name: xtask clippy
+        run: cargo clippy --manifest-path xtask/Cargo.toml --locked -- -D warnings
+
+      - name: xtask tests
+        run: cargo test --manifest-path xtask/Cargo.toml --locked
+
   # Mirrors the x86_64 leg of release.yml so a broken zigbuild/glibc-floor
   # configuration is caught on every PR instead of at tag time. The cross
   # targets are only exercised by the release workflow itself.

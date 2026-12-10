@@ -26,6 +26,14 @@ on:
         required: false
         default: false
         type: boolean
+  # called by release.yml as the release gate: the draft release is
+  # published only when this workflow succeeds
+  workflow_call:
+    inputs:
+      mode:
+        description: "quick = PR-sized matrix, full = every scenario"
+        required: true
+        type: string
   release:
     types: [published]
   schedule:
@@ -152,7 +160,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
@@ -193,6 +201,48 @@ jobs:
         run: |
           cargo xtask docs --report tests/e2e/reports/merged/report.json --out docs/TEST-RESULTS.md
           git diff --stat docs/TEST-RESULTS.md || true
+
+      # Never rewrite main silently: publish the regenerated file on a
+      # dedicated docs branch and let a pull request carry it.
+      - name: Publish TEST-RESULTS update as a pull request
+        if: github.event_name != 'pull_request' && github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if git diff --quiet -- docs/TEST-RESULTS.md && git ls-files --error-unmatch docs/TEST-RESULTS.md >/dev/null 2>&1; then
+            echo "TEST-RESULTS.md unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B docs/test-results
+          # on release runs, also stamp a "Test summary" line into the
+          # CHANGELOG's Unreleased section (counts from the merged report)
+          if [ "${{ github.event_name }}" = "release" ]; then
+            python3 - <<'PY'
+          import json, re, pathlib
+          rep = json.loads(pathlib.Path("tests/e2e/reports/merged/report.json").read_text())
+          t = rep["totals"]
+          n_hw = len(list(pathlib.Path("tests/hardware-reports").glob("*.json")))
+          line = (f"- Test summary (emulated, QEMU): {t['passed']} passed, "
+                  f"{t['failed']} failed, {t['skipped']} skipped; "
+                  f"{n_hw} real-hardware report(s) on file.\n")
+          p = pathlib.Path("CHANGELOG.md")
+          text = p.read_text()
+          m = re.search(r"(## \[Unreleased\]\n)", text)
+          if m and "Test summary" not in text.split("## [",2)[1]:
+              text = text[:m.end()] + "\n### Test summary\n\n" + line + text[m.end():]
+              p.write_text(text)
+          PY
+            git add CHANGELOG.md || true
+          fi
+          git add docs/TEST-RESULTS.md
+          git commit -m "docs: update TEST-RESULTS.md from e2e run ${GITHUB_RUN_ID}" || exit 0
+          git push --force-with-lease origin docs/test-results
+          gh pr create --title "docs: update TEST-RESULTS.md" \
+            --body "Automated regeneration of docs/TEST-RESULTS.md from e2e run ${GITHUB_RUN_ID} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            --head docs/test-results --base main || true
 
       - name: Upload merged report
         if: always()
