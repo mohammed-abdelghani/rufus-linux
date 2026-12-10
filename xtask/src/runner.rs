@@ -716,11 +716,16 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         &qmp_sock,
         "",
     );
+    // keep QEMU's stderr: early failures (bad kernel path, TCG issues)
+    // otherwise leave an empty serial log with no diagnostics
+    let qemu_err = fs::File::create(run_dir.join("qemu-stderr.log"))
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null());
     let mut cmd = Command::new(qemu::QEMU_BIN);
     cmd.args(&argv)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(qemu_err);
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -785,11 +790,13 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
             .ok()
             .map(|s| log_tail(&s, None, 50));
         res.artifacts.push("serial.log".into());
+        res.artifacts.push("qemu-stderr.log".into());
         finish!(Status::Fail);
     }
 
     let serial_text = fs::read_to_string(&serial).unwrap_or_default();
     res.artifacts.push("serial.log".into());
+    res.artifacts.push("qemu-stderr.log".into());
     res.artifacts.push("target.img".into());
 
     // ---- evaluate write result ----

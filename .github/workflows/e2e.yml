@@ -154,6 +154,20 @@ jobs:
           path: ${{ env.REPORT_DIR }}/${{ matrix.shard }}/
           if-no-files-found: warn
 
+      # guest serial logs + qemu stderr are the only way to debug a
+      # scenario that produced no E2E:: markers
+      - name: Upload guest logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-guestlogs-${{ matrix.shard }}
+          path: |
+            tests/e2e/cache/run/*/serial.log
+            tests/e2e/cache/run/*/boot-serial.log
+            tests/e2e/cache/run/*/qemu-stderr.log
+            tests/e2e/cache/run/*/qemu-boot-stderr.log
+          if-no-files-found: warn
+
   e2e-summary:
     name: e2e summary + docs
     needs: e2e

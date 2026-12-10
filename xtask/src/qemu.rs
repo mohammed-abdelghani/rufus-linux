@@ -352,11 +352,14 @@ pub fn boot_check(
     args.push("-qmp".into());
     args.push(format!("unix:{},server,nowait", qmp_sock.display()));
 
+    let qemu_err = fs::File::create(workdir.join("qemu-boot-stderr.log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut cmd = Command::new(QEMU_BIN);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(qemu_err);
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return BootOutcome::Unavailable(format!("qemu failed to start: {e}")),
