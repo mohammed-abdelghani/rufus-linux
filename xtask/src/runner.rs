@@ -343,8 +343,11 @@ fn build_qemu_argv(
         "-accel".into(),
         ctx.accel.arg().into(),
     ];
-    if ctx.accel == Accel::Kvm {
-        a.extend(["-cpu".into(), "host".into()]);
+    match ctx.accel {
+        Accel::Kvm => a.extend(["-cpu".into(), "host".into()]),
+        // TCG's default qemu64 CPU lacks AVX; modern distro userlands
+        // (x86-64-v3) SIGILL in the guest without this.
+        Accel::Tcg => a.extend(["-cpu".into(), "max".into()]),
     }
     a.extend([
         "-m".into(),

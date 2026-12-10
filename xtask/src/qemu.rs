@@ -38,7 +38,15 @@ impl Accel {
 }
 
 /// Detect KVM availability (/dev/kvm readable+writable).
+/// `E2E_ACCEL=kvm|tcg` forces a mode (useful for reproducing CI).
 pub fn detect_accel() -> Accel {
+    if let Ok(v) = std::env::var("E2E_ACCEL") {
+        return match v.to_ascii_lowercase().as_str() {
+            "kvm" => Accel::Kvm,
+            "tcg" => Accel::Tcg,
+            _ => Accel::Tcg,
+        };
+    }
     if fs::metadata("/dev/kvm")
         .map(|m| {
             use std::os::unix::fs::PermissionsExt;
@@ -289,6 +297,14 @@ pub fn boot_check(
         "pc".into(),
         "-accel".into(),
         accel.arg().into(),
+        // TCG's default qemu64 CPU lacks AVX; booted ISOs with v3 userlands
+        // would SIGILL. `-cpu max` exposes everything TCG implements.
+        "-cpu".into(),
+        match accel {
+            Accel::Kvm => "host",
+            Accel::Tcg => "max",
+        }
+        .into(),
         "-m".into(),
         "1024".into(),
         "-smp".into(),
