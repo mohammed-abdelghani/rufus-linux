@@ -20,6 +20,14 @@ Please include:
 
 Only the **latest release** receives security fixes. Please upgrade to the most recent release before reporting issues on older versions.
 
+## Response expectations
+
+Reports are reviewed by the maintainer on a best-effort basis; there is
+no guaranteed response time. You will get an acknowledgement when the
+report is read, and a fix or a documented workaround when one exists.
+Please do not disclose details publicly until a fix has shipped or the
+maintainer has confirmed the report is invalid.
+
 ## Safety model
 
 The implemented safety controls are described in [Security model](docs/08-security-model.md).

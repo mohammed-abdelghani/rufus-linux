@@ -1,0 +1,2 @@
+scheme=gpt sector-size=512
+p1: start=2048 size=1044481 type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 boot=no name=Rufus Linux

@@ -1,0 +1,3 @@
+scheme=dos sector-size=512
+p1: start=2048 size=1042432 type=7 boot=no name=
+p2: start=1044480 size=4096 type=ef boot=no name=

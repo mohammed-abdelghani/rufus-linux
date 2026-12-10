@@ -13,6 +13,7 @@
 //! with the same look.
 
 use ab_glyph::{Font as _, ScaleFont as _};
+use anyhow::Context as _;
 use anyhow::{bail, Result};
 use md5::Md5;
 use sha1::Sha1;
@@ -33,7 +34,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Icon, Window, WindowId};
 
 use crate::device::{self, Device};
-use crate::engine::{self, Engine, Options, PartitionScheme, Progress};
+use crate::engine::{self, Options, PartitionScheme, Progress};
 use crate::iso9660;
 
 // Rufus "⬇ DOWNLOAD" dialog (official Windows/Linux ISO downloads)
@@ -746,47 +747,125 @@ fn window_icon() -> Option<Icon> {
     Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
-pub fn run(locale_override: Option<usize>) -> Result<()> {
-    // need root for raw disk access
+/// Spawn the privileged write worker and pump its JSON progress stream
+/// into `tx`. The GUI never runs the engine in-process: `helper-write`
+/// (a hidden CLI subcommand) does the disk work, elevated through pkexec
+/// when the session is unprivileged — only that short-lived child runs as
+/// root. `token` is the STOP/CLOSE flag; a watcher thread forwards it to
+/// the helper as a `cancel` stdin line.
+fn run_write_helper(
+    dev: &Device,
+    image: &std::path::Path,
+    opts: Options,
+    token: Arc<AtomicBool>,
+    tx: &Sender<WorkerMsg>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let exe = std::env::current_exe()?;
     // SAFETY: `geteuid` takes no arguments and only returns the effective
     // uid; no pointers are passed, so there is no memory invariant.
-    if unsafe { libc::geteuid() } != 0 && std::env::var_os("RUFUS_LINUX_NOROOT").is_none() {
-        // try pkexec relaunch once — pkexec resets the environment, so the
-        // display/session variables must be forwarded explicitly or the
-        // elevated window could never open
-        let exe = std::env::current_exe()?;
-        let mut env_args = Vec::new();
-        for var in [
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XAUTHORITY",
-            "XDG_RUNTIME_DIR",
-            "XDG_SESSION_TYPE",
-            // settings/downloads must land in the user's home, not root's
-            "HOME",
-        ] {
-            if let Ok(v) = std::env::var(var) {
-                env_args.push(format!("{var}={v}"));
+    let needs_pkexec =
+        unsafe { libc::geteuid() } != 0 && std::env::var_os("RUFUS_LINUX_NOROOT").is_none();
+    let mut cmd = if needs_pkexec {
+        let mut c = Command::new("pkexec");
+        c.arg(&exe);
+        c
+    } else {
+        Command::new(&exe)
+    };
+    let mut child = cmd
+        .arg("helper-write")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .with_context(|| "failed to spawn the write helper (is pkexec installed?)")?;
+
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    let req = serde_json::json!({
+        "device": dev.path,
+        "image": image.to_string_lossy(),
+        "options": opts,
+    });
+    writeln!(stdin, "{req}")?;
+    stdin.flush()?;
+
+    // STOP/CLOSE -> "cancel" line on the helper's stdin; `done` releases
+    // the watcher when the write finishes without a cancel
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let token = token.clone();
+        let done = done.clone();
+        let stdin = Arc::new(std::sync::Mutex::new(stdin));
+        std::thread::spawn(move || {
+            while !token.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
             }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            if !env_args.iter().any(|a| a.starts_with("XAUTHORITY=")) {
-                env_args.push(format!("XAUTHORITY={home}/.Xauthority"));
+            if token.load(Ordering::Relaxed) {
+                if let Ok(mut g) = stdin.lock() {
+                    let _ = writeln!(g, "cancel");
+                    let _ = g.flush();
+                }
             }
-        }
-        let status = std::process::Command::new("pkexec")
-            .arg("env")
-            .args(&env_args)
-            .arg(&exe)
-            .arg("gui")
-            .status();
-        match status {
-            Ok(s) if s.success() => return Ok(()),
-            _ => {
-                eprintln!("warning: not running as root — device writes will fail. Re-run with sudo/pkexec.");
+        });
+    }
+
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut outcome: Option<Result<()>> = None;
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+                    continue;
+                };
+                match v.get("type").and_then(|t| t.as_str()) {
+                    Some("progress") => {
+                        let _ = tx.send(WorkerMsg::Progress(Progress {
+                            phase: v["phase"].as_str().unwrap_or("").to_string(),
+                            done: v["done"].as_u64().unwrap_or(0),
+                            total: v["total"].as_u64().unwrap_or(0),
+                            message: v["message"].as_str().unwrap_or("").to_string(),
+                        }));
+                    }
+                    Some("result") => {
+                        outcome = Some(if v["ok"].as_bool().unwrap_or(false) {
+                            Ok(())
+                        } else {
+                            Err(anyhow::anyhow!(
+                                "{}",
+                                v["message"].as_str().unwrap_or("write failed")
+                            ))
+                        });
+                    }
+                    _ => {}
+                }
             }
         }
     }
+    done.store(true, Ordering::Relaxed);
+    let status = child.wait();
+    match outcome {
+        Some(res) => res,
+        // pkexec exits non-zero when the auth dialog is dismissed; the GUI
+        // still needs a Done message or it would wait forever
+        None => Err(anyhow::anyhow!(
+            "write helper exited without a result ({status:?}) — \
+             authentication may have been cancelled"
+        )),
+    }
+}
+
+pub fn run(locale_override: Option<usize>) -> Result<()> {
+    // The GUI itself never needs privileges: writes run in a short-lived
+    // `helper-write` child that the worker spawns through pkexec (or
+    // directly when already root / RUFUS_LINUX_NOROOT is set), so only the
+    // privileged part of the app ever runs as root.
 
     // FIX(no-fonts): with no usable font the window opened completely blank
     // (every string renders as nothing) with no hint why — fail fast with
@@ -1819,10 +1898,7 @@ impl App {
         self.ui.status_is_error = false;
         self.push_log(format!("START: {} -> {}", image.display(), dev.path));
         std::thread::spawn(move || {
-            let eng = Engine::new(opts).with_cancel(token);
-            let res = eng.write_iso(&dev, &image, &mut |p: Progress| {
-                let _ = tx.send(WorkerMsg::Progress(p));
-            });
+            let res = run_write_helper(&dev, &image, opts, token, &tx);
             let _ = tx.send(WorkerMsg::Done(res.map(|_| "Done".to_string())));
         });
     }

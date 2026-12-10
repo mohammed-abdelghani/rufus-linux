@@ -1,0 +1,117 @@
+name: Hardware test report
+description: Report a rufus-linux write/boot test on real hardware
+title: "[HW] "
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing on real hardware. These reports are the only source
+        of "Real hardware" rows in docs/TEST-RESULTS.md — emulated (QEMU)
+        results are generated automatically and never count here.
+
+        Please attach your `rufus.log` (usually under
+        `~/.config/rufus-linux/`) using the file upload below. Do not include
+        disk serial numbers or other private identifiers.
+  - type: input
+    id: date
+    attributes:
+      label: Date of test (YYYY-MM-DD)
+      placeholder: "2026-01-31"
+    validations:
+      required: true
+  - type: input
+    id: tester
+    attributes:
+      label: Tester name or handle
+      placeholder: "e.g. johndoe"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: rufus-linux version
+      description: Output of `rufus-linux --version`.
+      placeholder: "e.g. v0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine model
+      description: Laptop/desktop model or motherboard + CPU.
+      placeholder: "e.g. ThinkPad T480, i5-8350U"
+    validations:
+      required: true
+  - type: dropdown
+    id: firmware_mode
+    attributes:
+      label: Firmware mode used for the test
+      options:
+        - Legacy/CSM (BIOS)
+        - UEFI
+        - UEFI with Secure Boot enabled
+        - Both BIOS and UEFI
+    validations:
+      required: true
+  - type: dropdown
+    id: secure_boot
+    attributes:
+      label: Secure Boot state during the test
+      options:
+        - Disabled
+        - Enabled
+        - Unknown / not checked
+    validations:
+      required: true
+  - type: input
+    id: usb_device
+    attributes:
+      label: USB device model and vendor
+      description: e.g. "SanDisk Ultra Fit 32 GB (0781:5581)". `lsblk -o NAME,MODEL,VENDOR,SERIAL` helps.
+      placeholder: "vendor + model (+ capacity)"
+    validations:
+      required: true
+  - type: input
+    id: iso
+    attributes:
+      label: ISO or image used
+      description: Name, version and where it came from (URL is fine).
+      placeholder: "e.g. alpine-virt-3.21.3-x86_64.iso"
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings used
+      description: Partition scheme, filesystem, target (BIOS/UEFI), extra options (--verify, persistence, etc.).
+      placeholder: "MBR, FAT32, BIOS target, --verify"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Write succeeded and target booted the image
+        - Write succeeded but boot failed
+        - Write failed with an error
+        - Write succeeded, boot not tested
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything unusual — errors seen, firmware quirks, how the device behaved.
+      placeholder: "Optional"
+    validations:
+      required: false
+  - type: textarea
+    id: log
+    attributes:
+      label: rufus.log contents (paste if you cannot attach)
+      render: shell
+      placeholder: "Paste the contents of rufus.log here, or attach the file instead."
+    validations:
+      required: false

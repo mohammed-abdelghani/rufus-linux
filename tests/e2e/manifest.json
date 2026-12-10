@@ -1,0 +1,36 @@
+{
+  "comment": "ISO/image fixtures for the e2e suite. Every entry is pinned by SHA-256; downloads happen once into tests/e2e/cache/isos/ and are verified before use. CI never depends on live distro servers for correctness — only for the initial fetch (cached afterwards).",
+  "images": [
+    {
+      "id": "alpine",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-virt-3.21.3-x86_64.iso",
+      "sha256": "f28171c35bbf623aa3cbaec4b8b29297f13095b892c1a283b15970f7eb490f2d",
+      "size": 66060288,
+      "file": "alpine-virt.iso",
+      "spot_file": "/boot/vmlinuz-virt",
+      "raw": false,
+      "gz": false,
+      "notes": "small (~60 MiB) hybrid ISO used by the quick matrix"
+    },
+    {
+      "id": "debian-netinst",
+      "url": "",
+      "sha256": "",
+      "size": 0,
+      "file": "debian-netinst.iso",
+      "raw": false,
+      "gz": false,
+      "notes": "full-matrix only; URL+sha256 filled by maintainer before enabling"
+    },
+    {
+      "id": "ubuntu",
+      "url": "",
+      "sha256": "",
+      "size": 0,
+      "file": "ubuntu.iso",
+      "raw": false,
+      "gz": false,
+      "notes": "full-matrix only; large download, maintainer opt-in"
+    }
+  ]
+}

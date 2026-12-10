@@ -17,7 +17,7 @@ rufus-linux performs privileged, destructive operations on block devices. This d
 - **Cooperative cancellation**: GUI writes and downloads use atomic cancel flags checked between steps and inside copy/write loops.
 - **Device filtering**: normal enumeration excludes virtual/read-only devices and, outside `--all`, fixed internal drives.
 - **Integrity checks**: ISO downloads verify SHA-256 when a published digest exists; `write --verify` compares copied files by hash.
-- **Privilege boundary**: raw device access requires root or `pkexec`; the GUI attempts a `pkexec` relaunch and forwards only display/session variables needed to open the window.
+- **Privilege boundary**: raw device access requires root or `pkexec`. The GUI never runs elevated — it stays unprivileged and START spawns a short-lived `helper-write` child through `pkexec`, so only the write process holds root. The helper receives its job as one JSON line on stdin and streams JSON progress back; cancellation is a stdin line, not a signal.
 - **External command use**: filesystem and WIM helpers are invoked only for the selected mode; missing tools produce errors or warnings at the point of use.
 
 ## Operational guidance

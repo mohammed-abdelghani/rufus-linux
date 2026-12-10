@@ -13,7 +13,7 @@ mod iso9660;
 mod locale;
 mod mbr;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -38,7 +38,7 @@ enum Cmd {
     },
     /// Write an image to a device (ISO contents mode or raw DD mode)
     Write {
-        /// device path, e.g. /dev/sdb
+        /// device path, e.g. /dev/sdb — or a regular file with --target-file
         device: String,
         /// image file (iso/img/bin/gz/wim) — not needed for --mode non-bootable
         image: Option<PathBuf>,
@@ -88,6 +88,12 @@ enum Cmd {
         /// allow overwriting a device that hosts the root filesystem (DANGEROUS)
         #[arg(long)]
         force: bool,
+        /// treat <device> as a regular image file: attach it to a loop
+        /// device, write to that, then detach. Intended for testing and
+        /// automation (e.g. the e2e harness); block-device writes remain
+        /// the normal path. Requires the same privileges as a device write.
+        #[arg(long)]
+        target_file: bool,
         /// write mode: auto | disk-image | non-bootable | freedos
         #[arg(long, default_value = "auto")]
         mode: String,
@@ -109,6 +115,14 @@ enum Cmd {
         #[arg(long, value_name = "CODE")]
         locale: Option<String>,
     },
+    /// (internal) privileged write worker spawned by the GUI through
+    /// pkexec: reads one JSON request line on stdin
+    /// ({"device","image","options"}), then streams one JSON progress
+    /// object per line on stdout and a final {"type":"result",...} line.
+    /// Any stdin line after the request cancels the write. Hidden from
+    /// --help; not meant to be run by hand.
+    #[command(name = "helper-write", hide = true)]
+    HelperWrite,
     /// (debug) format a file as FAT32
     FmtFile { file: PathBuf, size_mb: u64 },
     /// (debug) build a BCD store (QEMU Windows To Go boot test helper)
@@ -189,6 +203,7 @@ fn main() -> Result<()> {
                 .transpose()?;
             gui::run(idx)
         }
+        Some(Cmd::HelperWrite) => helper_write(),
         Some(Cmd::List { all }) => {
             let devs = device::list_devices(if all {
                 device::DevFilter::All
@@ -362,36 +377,26 @@ fn main() -> Result<()> {
             no_autorun,
             yes,
             force,
+            target_file,
             mode,
             fs,
             image_option,
             wim_index,
         }) => {
-            let devs = device::list_devices(device::DevFilter::All);
-            let dev = devs
-                .iter()
-                .find(|d| d.path == device)
-                .cloned()
-                .unwrap_or_else(|| device::Device {
-                    path: device.clone(),
-                    name: device.rsplit('/').next().unwrap_or(&device).to_string(),
-                    size: std::fs::read_to_string(format!(
-                        "/sys/block/{}/size",
-                        device.rsplit('/').next().unwrap_or("")
-                    ))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .map(|v| v.saturating_mul(512))
-                    .or_else(|| std::fs::metadata(&device).ok().map(|m| m.len()))
-                    .unwrap_or(0),
-                    model: String::new(),
-                    vendor: String::new(),
-                    serial: String::new(),
-                    removable: true,
-                    bus: "?".into(),
-                    tran: "?".into(),
-                    sector_size: disk::Disk::sector_size_of(&device),
-                });
+            // --target-file: the "device" is a regular file the caller
+            // created; attach it to a loop device for the duration of the
+            // write (the engine needs real partition device nodes).
+            let loop_attach = if target_file {
+                Some(LoopAttachment::attach(std::path::Path::new(&device))?)
+            } else {
+                None
+            };
+            let dev = resolve_device(
+                loop_attach
+                    .as_ref()
+                    .map(|l| l.dev.as_str())
+                    .unwrap_or(&device),
+            );
             let write_mode = match mode.as_str() {
                 "non-bootable" => engine::WriteMode::NonBootable,
                 "freedos" => engine::WriteMode::FreeDos,
@@ -521,6 +526,203 @@ fn main() -> Result<()> {
             })?;
             println!("Done.");
             Ok(())
+        }
+    }
+}
+
+/// A loop device attached to a harness-owned image file for `--target-file`.
+/// Detached on drop, success or failure.
+struct LoopAttachment {
+    dev: String,
+}
+
+impl LoopAttachment {
+    fn attach(file: &std::path::Path) -> Result<Self> {
+        let md = std::fs::metadata(file)
+            .with_context(|| format!("--target-file: cannot stat {}", file.display()))?;
+        if !md.is_file() {
+            anyhow::bail!(
+                "--target-file requires a regular file, got {}",
+                file.display()
+            );
+        }
+        if md.len() == 0 {
+            anyhow::bail!("--target-file: {} is empty", file.display());
+        }
+        let out = std::process::Command::new("losetup")
+            .args(["-f", "-P", "--show", "--direct-io=on"])
+            .arg(file)
+            .output()
+            .context("losetup not found or failed (needed for --target-file)")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "losetup failed for {}: {}",
+                file.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let dev = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !dev.starts_with("/dev/loop") {
+            anyhow::bail!("losetup returned unexpected device '{dev}'");
+        }
+        Ok(LoopAttachment { dev })
+    }
+}
+
+impl Drop for LoopAttachment {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("losetup")
+            .args(["-d", &self.dev])
+            .status();
+    }
+}
+
+/// Resolve a device path to a `device::Device`: prefer the sysfs listing,
+/// fall back to a synthesized entry for paths the lister does not know
+/// (image files, devices filtered out, etc.).
+fn resolve_device(path: &str) -> device::Device {
+    let devs = device::list_devices(device::DevFilter::All);
+    devs.iter()
+        .find(|d| d.path == path)
+        .cloned()
+        .unwrap_or_else(|| device::Device {
+            path: path.to_string(),
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            size: std::fs::read_to_string(format!(
+                "/sys/block/{}/size",
+                path.rsplit('/').next().unwrap_or("")
+            ))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|v| v.saturating_mul(512))
+            .or_else(|| std::fs::metadata(path).ok().map(|m| m.len()))
+            .unwrap_or(0),
+            model: String::new(),
+            vendor: String::new(),
+            serial: String::new(),
+            removable: true,
+            bus: "?".into(),
+            tran: "?".into(),
+            sector_size: disk::Disk::sector_size_of(path),
+        })
+}
+
+/// Request line for `helper-write`: one JSON object per write.
+#[derive(serde::Deserialize)]
+struct HelperRequest {
+    device: String,
+    #[serde(default)]
+    image: String,
+    options: engine::Options,
+}
+
+/// Privileged write worker for the GUI (spawned via `pkexec` so only this
+/// short-lived process runs as root — the GUI itself stays unprivileged).
+///
+/// Protocol on stdin: the first line is the JSON [`HelperRequest`]; every
+/// further line cancels the write (the engine polls the flag between
+/// chunks). Protocol on stdout: one `{"type":"progress",...}` JSON object
+/// per engine progress callback, then a terminal
+/// `{"type":"result","ok":bool,"message":...}` line.
+fn helper_write() -> Result<()> {
+    use serde_json::json;
+    use std::io::{BufRead, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // pkexec hands the helper a minimal environment; make sure the helper
+    // tools the engine shells out to (mkfs.*, wimlib-imagex, mount) resolve
+    // by guaranteeing the standard sbin/bin dirs are on PATH
+    {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut dirs: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).collect();
+        for d in [
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ] {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+        std::env::set_var("PATH", dirs.join(":"));
+    }
+
+    // first line: the JSON request (read before spawning the watcher so the
+    // lock is not held across threads — StdinLock is not Send)
+    let req_line = {
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        line
+    };
+    let req: HelperRequest = serde_json::from_str(req_line.trim())
+        .map_err(|e| anyhow::anyhow!("bad helper request: {e}"))?;
+
+    // cancel watcher: any line after the request flips the engine's token
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match input.read_line(&mut line) {
+                    Ok(0) | Err(_) => break, // GUI went away
+                    Ok(_) => {
+                        let t = line.trim();
+                        if t.eq_ignore_ascii_case("cancel")
+                            || serde_json::from_str::<serde_json::Value>(t)
+                                .map(|v| v["cancel"] == json!(true))
+                                .unwrap_or(false)
+                        {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let dev = resolve_device(&req.device);
+    let eng = engine::Engine::new(req.options).with_cancel(cancel);
+    let image = PathBuf::from(&req.image);
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let res = eng.write_iso(&dev, &image, &mut |p: engine::Progress| {
+        let _ = writeln!(
+            out,
+            "{}",
+            json!({
+                "type": "progress",
+                "phase": p.phase,
+                "done": p.done,
+                "total": p.total,
+                "message": p.message,
+            })
+        );
+        let _ = out.flush();
+    });
+    match res {
+        Ok(()) => {
+            let _ = writeln!(out, "{}", json!({"type": "result", "ok": true}));
+            let _ = out.flush();
+            Ok(())
+        }
+        Err(e) => {
+            let _ = writeln!(
+                out,
+                "{}",
+                json!({"type": "result", "ok": false, "message": format!("{e:#}")})
+            );
+            let _ = out.flush();
+            std::process::exit(1);
         }
     }
 }

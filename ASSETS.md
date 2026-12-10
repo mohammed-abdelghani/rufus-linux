@@ -37,6 +37,11 @@ TODO for the maintainer — no license has been guessed.
 
 ## Notes and open items
 
+- Syslinux is upstream-licensed GPL-2.0; the table above records
+  "GPL-3.0-compatible", which is only true if the upstream grant includes
+  "or any later version". TODO(owner): verify the exact Syslinux license
+  grant and whether GPL-2.0-only material can ship inside this
+  GPL-3.0-only project.
 - `mboot.c32` is listed in the README Acknowledgements under Syslinux but is
   **not referenced by the current source code** — it may be bundled for future
   use or kept for parity. TODO(owner): confirm whether it is still needed.
