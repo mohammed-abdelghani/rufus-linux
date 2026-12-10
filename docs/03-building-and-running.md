@@ -8,7 +8,7 @@
 - Root privileges or `pkexec` for write operations.
 - Optional runtime helpers depending on the selected filesystem or feature: `mkfs.ntfs`, `mkfs.exfat`, `mkfs.ext4`, `wimlib-imagex`, `ntfs-3g`, `chntpw`, `curl`, `zenity`/`kdialog`/`yad`.
 
-Prebuilt release packages target glibc 2.34 or newer and the four Linux architectures built by the release workflow.
+Prebuilt release packages target glibc 2.17 or newer and the four Linux architectures built by the release workflow.
 
 ## Install from a release package
 

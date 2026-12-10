@@ -15,7 +15,7 @@ permissions:
 env:
   MAINTAINER: "Mohammed Abdelghani <353394032+mohammed-abdelghani@users.noreply.github.com>"
   HOMEPAGE: "https://github.com/mohammed-abdelghani/rufus-linux"
-  GLIBC_FLOOR: "2.34"
+  GLIBC_FLOOR: "2.17"
 
 jobs:
   build:
@@ -128,35 +128,41 @@ jobs:
               ;;
           esac
 
+      - name: Install Zig and cargo-zigbuild
+        run: |
+          set -euxo pipefail
+          # Pinned zig + cargo-zigbuild: zig ships its own glibc ABI stubs, so
+          # the glibc version a binary requires becomes a build choice instead
+          # of whatever the runner's glibc happens to be.
+          ZIG_VERSION="0.17.1"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/zig.tar.xz -C "$HOME"
+          echo "$HOME/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
+
       - name: Build
         run: |
-          # The linker/rustflags env vars are exported per-target here instead
-          # of a step-level env block: cargo applies CARGO_TARGET_X86_64_* to
-          # the HOST toolchain used for build scripts, so a cross linker set
-          # unconditionally would break every host-side build script.
+          # cargo-zigbuild links through `zig cc`; the `.${GLIBC_FLOOR}` target
+          # suffix caps the required glibc at GLIBC_FLOOR no matter how new the
+          # runner's glibc is (a plain cargo build on ubuntu-latest once
+          # produced binaries demanding GLIBC_2.43). An explicit linker would
+          # opt out of zig, so only -L search paths are exported per-target.
           case "${{ matrix.target }}" in
             x86_64-unknown-linux-gnu)
-              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc
+              # zig cc does not search host linker paths; the X11 runtime
+              # libraries are linked dynamically from the system multiarch dir.
+              LIBDIR="/usr/lib/x86_64-linux-gnu"
               ;;
-            i686-unknown-linux-gnu)
-              SYSROOT="${{ github.workspace }}/sysroot-i686"
+            *)
+              SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
               LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
-              export CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=gcc
-              export CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-m32 -C link-arg=-Wl,-rpath-link,$LIBDIR -L $LIBDIR"
-              ;;
-            aarch64-unknown-linux-gnu)
-              SYSROOT="${{ github.workspace }}/sysroot-aarch64"
-              LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${{ matrix.cross_ld }}
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-rpath-link,$LIBDIR -L $LIBDIR"
-              ;;
-            armv7-unknown-linux-gnueabihf)
-              SYSROOT="${{ github.workspace }}/sysroot-armv7"
-              LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
-              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=${{ matrix.cross_ld }}
-              export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C link-arg=-Wl,-rpath-link,$LIBDIR -L $LIBDIR"
               ;;
           esac
+
+          TARGET_UPPER="$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')"
+          export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-L $LIBDIR"
 
           # only the cross targets use the downloaded-libs sysroot; the native
           # build must keep the system pkg-config search paths
@@ -166,7 +172,8 @@ jobs:
             export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
             export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}/pkgconfig:$SYSROOT/usr/share/pkgconfig"
           fi
-          cargo build --locked --release --target ${{ matrix.target }}
+
+          cargo zigbuild --release --locked --target "${{ matrix.target }}.${GLIBC_FLOOR}"
 
           BIN="target/${{ matrix.target }}/release/rufus-linux"
           # The runner's crt and X11 objects carry x86-64-v3 ISA notes that
@@ -174,6 +181,15 @@ jobs:
           # codegen), so dropping the note keeps the binary runnable on
           # pre-v3 CPUs. 32-bit x86 has no ISA notes; the removal is a no-op.
           objcopy --remove-section .note.gnu.property "$BIN" 2>/dev/null || true
+
+          # Guard the declared floor: fail the release if the binary ends up
+          # requiring a newer glibc than the packages advertise.
+          MAX_GLIBC="$(readelf -W -V "$BIN" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/.*GLIBC_//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+          if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
+            echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is ${GLIBC_FLOOR}" >&2
+            exit 1
+          fi
+          echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
 
       - name: Package tarball, deb and rpm
         env:
