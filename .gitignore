@@ -10,3 +10,6 @@ test/*.iso
 tests/e2e/cache/
 *.img
 *.qcow2
+
+# e2e run reports
+tests/e2e/reports/

@@ -574,6 +574,11 @@ struct PreppedPart {
     disk_guid: crate::gpt::Guid,
     /// GPT GUID of the main partition (EMPTY on MBR)
     part_guid: crate::gpt::Guid,
+    /// Deferred Rufus disk-ID masquerade (0x81-0x87): the first MBR entry's
+    /// boot-flag byte is patched only after the volume is unmounted —
+    /// the kernel ignores MBR entries whose boot flag is not 0x00/0x80,
+    /// so writing it up front would hide the partition from Linux.
+    disk_id_masquerade: Option<u8>,
 }
 
 pub struct Engine {
@@ -1007,9 +1012,7 @@ impl Engine {
         // exFAT targets boot through the trailing UEFI:NTFS partition and
         // are UEFI-only (same restriction as Rufus). Refuse before touching
         // the disk instead of failing after the wipe.
-        if !self.options.efi_only
-            && matches!(self.options.fs, FsKind::Ntfs | FsKind::Exfat)
-        {
+        if !self.options.efi_only && matches!(self.options.fs, FsKind::Ntfs | FsKind::Exfat) {
             let name = match self.options.fs {
                 FsKind::Ntfs => "NTFS",
                 FsKind::Exfat => "exFAT",
@@ -1058,6 +1061,7 @@ impl Engine {
             part_dev,
             part_start_lba,
             sector_size,
+            disk_id_masquerade,
             ..
         } = self.partition_and_format(dev, &mut disk, progress)?;
 
@@ -1156,6 +1160,7 @@ impl Engine {
         let _ = unmount(&mnt);
         flush_partition(&part_dev);
         result?;
+        apply_disk_id_masquerade(&mut disk, disk_id_masquerade)?;
         disk.file.sync_all()?;
         progress(Progress {
             phase: "done".into(),
@@ -1302,6 +1307,7 @@ impl Engine {
         let mut disk_sig_ret = 0u32;
         let mut disk_guid_ret = crate::gpt::Guid::EMPTY;
         let mut part_guid_ret = crate::gpt::Guid::EMPTY;
+        let mut disk_id_masquerade = None;
         match self.options.scheme {
             PartitionScheme::Mbr => {
                 // a "Non bootable" write gets no bootable flag (Rufus:
@@ -1369,13 +1375,11 @@ impl Engine {
                 let mut mbr_sec = mbr::build_mbr(&parts, code, sig, heads as u16, spt);
                 // Rufus format.c: "Set first partition bootable - masquerade
                 // as per the DiskID selected" — only for bootable BIOS writes
-                // with the Rufus MBR
+                // with the Rufus MBR. Deferred: a non-0x00/0x80 boot flag makes
+                // the kernel ignore the MBR entry, so the byte is patched
+                // after the volume is unmounted (apply_disk_id_masquerade).
                 if bootable && self.options.rufus_mbr && self.options.disk_id != 0x80 {
-                    mbr_sec[0x1BE] = self.options.disk_id;
-                    tracing::info!(
-                        "Set bootable USB partition as 0x{:02X}",
-                        self.options.disk_id
-                    );
+                    disk_id_masquerade = Some(self.options.disk_id);
                 }
                 // patch extra partition types: persistence=0x83 already Linux, uefi-ntfs=0xEF
                 let mut idx = 1usize;
@@ -1737,6 +1741,7 @@ impl Engine {
             disk_sig: disk_sig_ret,
             disk_guid: disk_guid_ret,
             part_guid: part_guid_ret,
+            disk_id_masquerade,
         })
     }
 
@@ -1892,6 +1897,7 @@ impl Engine {
             }
             let _ = std::fs::remove_dir_all(&mnt);
         }
+        apply_disk_id_masquerade(&mut disk, prep.disk_id_masquerade)?;
         disk.file.sync_all()?;
         progress(Progress {
             phase: "done".into(),
@@ -1926,6 +1932,13 @@ impl Engine {
         disk.write_at(prep.part_start_lba * 512, &br)?;
         // mirror onto the backup boot record (sectors 6-8)
         disk.write_at((prep.part_start_lba + 6) * 512, &br)?;
+        // the ms-sys image embeds an FSInfo sector whose free-cluster count
+        // is 0 — fsck.fat flags that as corrupt; restore spec-correct
+        // FSInfo (free count unknown = 0xFFFFFFFF) on both copies
+        let mut fsinfo = [0u8; 512];
+        crate::fat32::write_fsinfo(&mut fsinfo);
+        disk.write_at((prep.part_start_lba + 1) * 512, &fsinfo)?;
+        disk.write_at((prep.part_start_lba + 7) * 512, &fsinfo)?;
         disk.file.sync_all()?;
 
         // mount and write the FreeDOS files
@@ -1964,6 +1977,7 @@ impl Engine {
         flush_partition(&prep.part_dev);
         let _ = std::fs::remove_dir_all(&mnt);
         result?;
+        apply_disk_id_masquerade(&mut disk, prep.disk_id_masquerade)?;
         disk.file.sync_all()?;
         progress(Progress {
             phase: "done".into(),
@@ -3216,6 +3230,20 @@ fn write_partition_sector(part_dev: &str, sector: u64, buf: &[u8]) -> Result<()>
     part.seek(SeekFrom::Start(sector * 512))?;
     part.write_all(buf)?;
     part.sync_all()?;
+    Ok(())
+}
+
+/// Patch the deferred Rufus disk-ID masquerade: the first MBR entry's
+/// boot-flag byte becomes 0x81-0x87. Must run only after the volume is
+/// unmounted — Linux ignores MBR entries whose boot flag is not
+/// 0x00/0x80, so writing it earlier would hide the partition entirely.
+fn apply_disk_id_masquerade(disk: &mut Disk, id: Option<u8>) -> Result<()> {
+    let Some(id) = id else {
+        return Ok(());
+    };
+    disk.write_at(0x1BE, &[id])?;
+    disk.file.sync_all()?;
+    tracing::info!("Set bootable USB partition as 0x{id:02X}");
     Ok(())
 }
 

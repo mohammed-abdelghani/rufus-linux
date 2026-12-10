@@ -257,7 +257,7 @@ fn write_boot_sector(sec: &mut [u8], p: &Fat32Params, label: &str, hidden_sector
 /// FSInfo sector (Microsoft FAT32 spec, 512 bytes regardless of bps):
 /// lead sig @0, struct sig @484, free count @488, next-free @492,
 /// reserved 496..508, trail sig 0xAA550000 @508 (bytes 510..512 = 55 AA).
-fn write_fsinfo(sec: &mut [u8]) {
+pub(crate) fn write_fsinfo(sec: &mut [u8]) {
     let s = &mut sec[..512];
     s[0..4].copy_from_slice(b"RRaA");
     let fss = 484;

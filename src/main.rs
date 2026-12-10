@@ -391,7 +391,12 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let dev = resolve_device(loop_attach.as_ref().map(|l| l.dev.as_str()).unwrap_or(&device));
+            let dev = resolve_device(
+                loop_attach
+                    .as_ref()
+                    .map(|l| l.dev.as_str())
+                    .unwrap_or(&device),
+            );
             let write_mode = match mode.as_str() {
                 "non-bootable" => engine::WriteMode::NonBootable,
                 "freedos" => engine::WriteMode::FreeDos,
