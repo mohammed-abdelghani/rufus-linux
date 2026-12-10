@@ -5,3 +5,8 @@ test/*.iso
 *.swp
 *~
 .DS_Store
+
+# e2e test artifacts (images, caches, reports)
+tests/e2e/cache/
+*.img
+*.qcow2

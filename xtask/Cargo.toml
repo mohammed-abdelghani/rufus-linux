@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Development tasks for rufus-linux (e2e test harness, doc generators)"
+
+# Own workspace root: this crate is deliberately NOT a member of the main
+# package so `cargo build/test/clippy` in the repository root never builds it.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+libc = "0.2"

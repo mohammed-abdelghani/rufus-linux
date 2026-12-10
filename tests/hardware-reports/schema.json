@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mohammed-abdelghani/rufus-linux/tests/hardware-reports/schema.json",
+  "title": "rufus-linux hardware test report",
+  "description": "A human-submitted real-hardware test result. These files are the ONLY source of 'Real hardware' rows in docs/TEST-RESULTS.md.",
+  "type": "object",
+  "required": [
+    "date",
+    "tester",
+    "rufus_version",
+    "machine_model",
+    "firmware",
+    "usb_device",
+    "iso",
+    "settings",
+    "result"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Date the test was performed, ISO 8601."
+    },
+    "tester": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name or handle of the person who ran the test."
+    },
+    "rufus_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "rufus-linux version that performed the write."
+    },
+    "machine_model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Machine the USB device was written from / tested on."
+    },
+    "firmware": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Firmware mode and version, e.g. 'UEFI, Secure Boot disabled, InsydeH2O 1.4'."
+    },
+    "usb_device": {
+      "type": "string",
+      "minLength": 1,
+      "description": "USB stick vendor + model (+ capacity)."
+    },
+    "iso": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ISO or image file that was written."
+    },
+    "settings": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Write settings: scheme, filesystem, target, options."
+    },
+    "result": {
+      "type": "string",
+      "enum": [
+        "write-and-boot-ok",
+        "write-ok-boot-failed",
+        "write-failed",
+        "write-ok-boot-untested"
+      ],
+      "description": "Outcome of the test."
+    },
+    "notes": {
+      "type": "string",
+      "default": "",
+      "description": "Free-form observations."
+    },
+    "log_file": {
+      "type": "string",
+      "default": "",
+      "description": "File name of the attached rufus.log, if any."
+    }
+  }
+}

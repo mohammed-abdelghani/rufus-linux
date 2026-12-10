@@ -1,2 +1,5 @@
 [env]
 PKG_CONFIG_PATH = { value = "vendor/pkgconfig", relative = true }
+
+[alias]
+xtask = "run --manifest-path xtask/Cargo.toml --"
