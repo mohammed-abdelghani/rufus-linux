@@ -2,9 +2,9 @@
 
 ## Requirements
 
-- Linux with X11 for the GUI. On Wayland sessions, the GUI runs under XWayland.
+- Linux with X11 or Wayland for the GUI. On Wayland sessions the GUI runs natively when `WAYLAND_DISPLAY` is available and falls back to XWayland otherwise.
 - Rust stable toolchain for source builds.
-- X11 development libraries for compilation: `libx11-dev` and `libx11-xcb-dev` on Debian/Ubuntu; equivalent X11 development packages on other distributions.
+- X11 development libraries for compilation: `libx11-dev` and `libx11-xcb-dev` on Debian/Ubuntu; equivalent X11 development packages on other distributions. No Wayland development libraries are needed — the Wayland backends load `libwayland` at runtime.
 - Root privileges or `pkexec` for write operations.
 - Optional runtime helpers depending on the selected filesystem or feature: `mkfs.ntfs`, `mkfs.exfat`, `mkfs.ext4`, `wimlib-imagex`, `ntfs-3g`, `chntpw`, `curl`, `zenity`/`kdialog`/`yad`.
 

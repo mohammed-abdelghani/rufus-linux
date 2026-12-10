@@ -1,5 +1,6 @@
 //! Rufus-style GUI for rufus-linux (matches the Rufus 3.x dialog).
-//! winit (X11) + softbuffer pixel buffer + ab_glyph text + custom widgets.
+//! winit (X11 + native Wayland) + softbuffer pixel buffer + ab_glyph text +
+//! custom widgets.
 //!
 //! Layout mirrors Rufus 3.20: "Drive Properties" section (Device combo with
 //! the info button, Boot selection + check mark + split SELECT, Persistent

@@ -13,7 +13,7 @@ The project is intended for users who need to create installation or recovery me
 
 ## Project status and verification
 
-The repository is a single Rust crate; the package version is defined in `Cargo.toml` and reported by `--version`. The current documentation records the state verified in this repository: source build, formatting, clippy, unit tests, license check, CLI inspection commands, ISO parsing, FAT32 file formatting, BCD generation, and GUI process launch under X11.
+The repository is a single Rust crate; the package version is defined in `Cargo.toml` and reported by `--version`. The current documentation records the state verified in this repository: source build, formatting, clippy, unit tests, license check, CLI inspection commands, ISO parsing, FAT32 file formatting, BCD generation, and GUI process launch under X11 and Wayland.
 
 Physical block-device writes, real USB boot tests, Windows installation, Windows To Go boot, hardware bad-blocks testing, and live network downloads were not executed in this documentation pass. See [Validation on real environments](docs/validation-on-real-environments.md) for the checks that require disposable hardware or virtual machines.
 
@@ -34,7 +34,7 @@ Detailed behavior is documented in [Usage](docs/05-usage.md), [CLI reference](do
 flowchart LR
     subgraph Frontends["Frontends"]
         CLI["CLI<br/>main.rs (clap)"]
-        GUI["GUI<br/>gui/mod.rs (winit/X11)"]
+        GUI["GUI<br/>gui/mod.rs (winit X11/Wayland)"]
     end
 
     subgraph Engine["Write engine"]
@@ -68,7 +68,7 @@ The CLI and GUI both call the same write engine. The engine handles device check
 | i686 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
 | ARMv7 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
 | ARM64 Linux | release cross-build matrix | Documented in release workflow; not executed locally |
-| Wayland session | GUI under XWayland | Documented requirement; GUI launch verified under the session X11 display |
+| Wayland session | GUI on native Wayland (XWayland fallback) | GUI launch verified on the session Wayland display |
 
 CI is defined in `.github/workflows/ci.yml`; release packaging is defined in `.github/workflows/release.yml`.
 
@@ -76,7 +76,7 @@ CI is defined in `.github/workflows/ci.yml`; release packaging is defined in `.g
 
 ### Requirements
 
-- Linux with X11 for the GUI.
+- Linux with X11 or Wayland for the GUI.
 - Rust stable and X11 development libraries for source builds.
 - Root privileges or `pkexec` for write operations.
 - Optional helpers for selected features: `mkfs.ntfs`, `mkfs.exfat`, `mkfs.ext4`, `wimlib-imagex`, `ntfs-3g`, `chntpw`, `curl`, and a desktop file picker.
@@ -174,7 +174,6 @@ See [CLI reference](docs/07-cli-reference.md) for the full command surface.
 
 ## Known limitations
 
-- The GUI requires X11 or XWayland; there is no native Wayland backend.
 - Partitioned write modes support 512-byte- and 4096-byte-sector (4Kn) devices; on 4Kn media BIOS boot is unavailable, so boot files are UEFI-only (raw/DD mode works regardless).
 - NTFS, exFAT, persistence, Windows To Go, WIM splitting, and TPM bypass features depend on external helpers.
 - Physical write and boot behavior still requires validation on disposable hardware.

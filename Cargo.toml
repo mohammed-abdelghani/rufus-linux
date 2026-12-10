@@ -10,8 +10,8 @@ keywords = ["rufus", "bootable-usb", "usb", "iso", "windows-to-go"]
 categories = ["command-line-utilities", "filesystem"]
 
 [dependencies]
-winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
-softbuffer = { version = "0.4", default-features = false, features = ["x11"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
