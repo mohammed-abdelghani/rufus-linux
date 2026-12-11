@@ -473,7 +473,8 @@ jobs:
           tar -xzf dl/rufus-linux-v${VERSION}-x86_64-musl.tar.gz -C /tmp
           install -m755 "/tmp/rufus-linux-v${VERSION}-x86_64-musl/rufus-linux" apkbuild/rufus-linux
           install -m644 LICENSE apkbuild/LICENSE
-          sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/alpine/APKBUILD > apkbuild/APKBUILD
+          S_BIN="$(sha512sum apkbuild/rufus-linux | cut -d' ' -f1)"
+          S_LIC="$(sha512sum apkbuild/LICENSE | cut -d' ' -f1)"
           # prebuilt variant: ship the binary instead of building from source
           cat > apkbuild/APKBUILD <<EOF
           pkgname=rufus-linux
@@ -485,7 +486,8 @@ jobs:
           license="GPL-3.0-only"
           # fully static musl binary: no library deps at all
           source="rufus-linux LICENSE"
-          sha512sums="SKIP"
+          sha512sums="$S_BIN
+          $S_LIC"
           package() {
             install -Dm755 "\$srcdir/rufus-linux" "\$pkgdir/usr/bin/rufus-linux"
             install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
