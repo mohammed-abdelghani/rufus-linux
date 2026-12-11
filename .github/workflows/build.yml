@@ -427,7 +427,7 @@ jobs:
           optdepends=('wimtools: WIM image support' 'ntfs-3g: NTFS write support' 'exfatprogs: exFAT support' 'curl: image downloads' 'zenity: GUI dialogs' 'ttf-dejavu' 'ttf-liberation')
           source=()
           package() {
-            cp -a usr "\$pkgdir/"
+            cp -a "\$startdir/usr" "\$pkgdir/"
           }
           EOF
 
@@ -472,6 +472,7 @@ jobs:
           mkdir -p apkbuild
           tar -xzf dl/rufus-linux-v${VERSION}-x86_64-musl.tar.gz -C /tmp
           install -m755 "/tmp/rufus-linux-v${VERSION}-x86_64-musl/rufus-linux" apkbuild/rufus-linux
+          install -m644 LICENSE apkbuild/LICENSE
           sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/alpine/APKBUILD > apkbuild/APKBUILD
           # prebuilt variant: ship the binary instead of building from source
           cat > apkbuild/APKBUILD <<EOF
@@ -483,11 +484,11 @@ jobs:
           arch="x86_64"
           license="GPL-3.0-only"
           # fully static musl binary: no library deps at all
-          source="rufus-linux"
+          source="rufus-linux LICENSE"
           sha512sums="SKIP"
           package() {
-            install -Dm755 rufus-linux "\$pkgdir/usr/bin/rufus-linux"
-            install -Dm644 "$PWD/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE" 2>/dev/null || true
+            install -Dm755 "\$srcdir/rufus-linux" "\$pkgdir/usr/bin/rufus-linux"
+            install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
           }
           EOF
 
@@ -497,7 +498,7 @@ jobs:
           # abuild refuses to run as root; build as an unprivileged user
           docker run --rm -v "$PWD/apkbuild:/work" -w /work alpine:3.21 \
             sh -c "apk add --no-cache abuild >/dev/null && adduser -D builder && \
-              chown -R builder /work && su - builder -c 'cd /work && abuild-keygen -a >/dev/null 2>&1; abuild -r'"
+              chown -R builder /work && su - builder -c 'cd /work && abuild-keygen -a && abuild -r'"
           ls -la apkbuild/*.apk
 
       - name: Upload dist-apk artifact
