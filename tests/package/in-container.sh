@@ -377,6 +377,14 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
             WPID="$(DISPLAY=:77 xdotool getwindowpid "$WID" 2>/dev/null || echo na)"
             DISPLAY=:77 xdotool windowclose "$WID" >/dev/null 2>&1; WRC=$?
         fi
+        # did the close actually destroy the window? distinguishes
+        # 'WM_DELETE delivered' from 'window killed underneath the app'
+        GONE=unknown
+        if [ -n "$WID" ]; then
+            sleep 2
+            GONE="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
+            [ -n "$GONE" ] && GONE=no || GONE=yes
+        fi
         wait $APID; GRC=$?
         kill $XPID 2>/dev/null; wait $XPID 2>/dev/null || true
         GUI_TAIL="$(tail -3 "$LOGF" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
@@ -387,7 +395,7 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
         if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
             # 124 = still running at timeout -> we failed to close it: FAIL
             [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
-                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wpid=$WPID wclose_rc=$WRC) log: $GUI_TAIL"
+                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wpid=$WPID wclose_rc=$WRC window_gone=$GONE) log: $GUI_TAIL"
         else
             fail "gui-smoke" "exit rc=$GRC wclose_rc=$WRC: $GUI_TAIL"
         fi

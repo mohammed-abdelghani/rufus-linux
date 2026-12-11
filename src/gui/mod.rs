@@ -2117,6 +2117,13 @@ impl ApplicationHandler for App {
                 tracing::debug!("WindowEvent::CloseRequested");
                 self.request_exit();
             }
+            WindowEvent::Destroyed => {
+                // the window was destroyed from outside (WM, xdotool, a
+                // crashed compositor): nothing left to draw, so shut down
+                // through the same path as the X button
+                tracing::debug!("WindowEvent::Destroyed");
+                self.request_exit();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let s = self.window.as_ref().unwrap().scale_factor() as f32;
                 let mx = position.x as f32 / s;
