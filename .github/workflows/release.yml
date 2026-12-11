@@ -161,7 +161,7 @@ jobs:
     needs: draft
     uses: ./.github/workflows/package-tests.yml
     with:
-      tag: ${{ env.TAG }}
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
       source: release
       subset: ${{ github.event.inputs.subset || 'full' }}
     permissions:
