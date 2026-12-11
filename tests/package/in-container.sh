@@ -361,18 +361,19 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
         APID=$!
         sleep 10
         WID="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
+        WRC=na
         if [ -n "$WID" ]; then
-            DISPLAY=:77 xdotool windowclose "$WID" 2>/dev/null \
-                || DISPLAY=:77 xdotool key --window "$WID" ctrl+q 2>/dev/null || true
+            DISPLAY=:77 xdotool windowclose "$WID" >/dev/null 2>&1; WRC=$?
         fi
         wait $APID; GRC=$?
         kill $XPID 2>/dev/null; wait $XPID 2>/dev/null || true
+        GUI_TAIL="$(tail -3 "$LOGF" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
         if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
             # 124 = still running at timeout -> we failed to close it: FAIL
             [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
-                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none})"
+                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wclose_rc=$WRC) log: $GUI_TAIL"
         else
-            fail "gui-smoke" "exit rc=$GRC: $(tail -3 "$LOGF" | tr '\n' ' ' | cut -c1-200)"
+            fail "gui-smoke" "exit rc=$GRC wclose_rc=$WRC: $GUI_TAIL"
         fi
         if grep -qi "panic" "$LOGF"; then
             fail "gui-smoke" "panic in GUI log: $(grep -i panic "$LOGF" | head -1 | cut -c1-160)"
@@ -386,14 +387,18 @@ fi
 uninstall_pkg
 sleep 1
 LEFTOVER=0
-[ "$PKG_KIND" != "appimage" ] && [ -e /usr/bin/rufus-linux ] && LEFTOVER=1
+LEFTOVER_PATHS=""
+[ "$PKG_KIND" != "appimage" ] && [ -e /usr/bin/rufus-linux ] && { LEFTOVER=1; LEFTOVER_PATHS="/usr/bin/rufus-linux"; }
 case "$PKG_KIND" in
     deb|rpm|apk|pkg.tar.zst)
         for d in /usr/share/applications /usr/share/icons /usr/share/metainfo /usr/share/licenses /usr/share/doc; do
-            find "$d" -name '*rufus*' 2>/dev/null | grep -q . && LEFTOVER=1
+            for f in $(find "$d" -name '*rufus*' 2>/dev/null); do
+                LEFTOVER=1; LEFTOVER_PATHS="$LEFTOVER_PATHS $f"
+            done
         done ;;
 esac
-[ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" || fail "uninstall" "files left after removal"
+[ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" \
+    || fail "uninstall" "files left after removal:${LEFTOVER_PATHS:- (unknown)}"
 # ---- report ---------------------------------------------------------------------
 # pure-awk JSON writer (details are already quote/tab/newline-free)
 STATUS="$(awk -F'\t' '$2=="fail"{f=1} END{print (f?"fail":"pass")}' "$CHECKS_FILE")"
