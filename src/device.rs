@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub struct Device {
     /// e.g. "/dev/sdb"
     pub path: String,
@@ -104,6 +105,7 @@ fn is_dev_or_partition_of(src: &str, dev: &str) -> bool {
 
 /// Which devices to include in an enumeration.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub enum DevFilter {
     /// removable media + USB flash devices — the GUI/`list` default.
     /// Internal (SATA/NVMe/MMC) disks are NEVER listed here, like Rufus.

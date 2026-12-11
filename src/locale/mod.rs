@@ -7,6 +7,10 @@
 //! `*_RS.rs`/`ar_sa.rs`-style tables); project-specific strings carry our own
 //! translations. Regenerate with the i18n tooling, never edit by hand.
 
+// CLI-only builds (`--no-default-features`, e.g. static musl) never render
+// UI strings, so the translation tables are dead code there.
+#![cfg_attr(not(feature = "gui"), allow(dead_code))]
+
 mod langs;
 
 mod ar_sa;
