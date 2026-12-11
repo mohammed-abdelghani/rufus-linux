@@ -81,6 +81,7 @@ jobs:
             kind: gnu
             experimental: true
             target: riscv64gc-unknown-linux-gnu
+            glibc_floor: "2.27"
             deb_arch: riscv64
             rpm_arch: riscv64
             asset_arch: riscv64
@@ -92,6 +93,7 @@ jobs:
             kind: gnu
             experimental: true
             target: powerpc64le-unknown-linux-gnu
+            glibc_floor: "2.19"
             deb_arch: ppc64el
             rpm_arch: ppc64le
             asset_arch: ppc64le
@@ -229,7 +231,8 @@ jobs:
                 export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}/pkgconfig:$SYSROOT/usr/share/pkgconfig"
               fi
 
-              cargo zigbuild --release --locked --target "${{ matrix.target }}.${GLIBC_FLOOR}"
+              FLOOR="${{ matrix.glibc_floor || '2.17' }}"
+              cargo zigbuild --release --locked --target "${{ matrix.target }}.$FLOOR"
 
               BIN="target/${{ matrix.target }}/release/rufus-linux"
               # The runner's crt and X11 objects carry x86-64-v3 ISA notes that
@@ -241,11 +244,11 @@ jobs:
               # Guard the declared floor: fail the build if the binary ends up
               # requiring a newer glibc than the packages advertise.
               MAX_GLIBC="$(readelf -W -V "$BIN" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/.*GLIBC_//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
-              if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
-                echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is ${GLIBC_FLOOR}" >&2
+              if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$FLOOR" ]; then
+                echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is $FLOOR" >&2
                 exit 1
               fi
-              echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
+              echo "max required glibc: $MAX_GLIBC (floor $FLOOR)"
               ;;
             musl)
               # CLI-only static build: the GUI's X11 backend (softbuffer ->
@@ -274,6 +277,7 @@ jobs:
           DEB_ARCH: ${{ matrix.deb_arch }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
           EXPERIMENTAL: ${{ matrix.experimental || false }}
+          FLOOR: ${{ matrix.glibc_floor || '2.17' }}
         run: |
           set -euxo pipefail
           # version comes from Cargo.toml (single source of truth); the tag is
@@ -314,7 +318,7 @@ jobs:
             --maintainer "$MAINTAINER" \
             --url "$HOMEPAGE" \
             --description "Rufus-compatible bootable USB creator for Linux" \
-            --depends "libc6 (>= ${GLIBC_FLOOR})" \
+            --depends "libc6 (>= ${FLOOR})" \
             --depends libx11-6 \
             --depends libx11-xcb1 \
             --depends libxcb1 \
@@ -334,7 +338,7 @@ jobs:
             --maintainer "$MAINTAINER" \
             --url "$HOMEPAGE" \
             --description "Rufus-compatible bootable USB creator for Linux" \
-            --depends "glibc >= ${GLIBC_FLOOR}" \
+            --depends "glibc >= ${FLOOR}" \
             --depends libX11 \
             --depends libxcb \
             --depends libX11-xcb \
