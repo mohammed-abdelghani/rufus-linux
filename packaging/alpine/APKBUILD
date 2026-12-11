@@ -13,6 +13,7 @@ pkgver=0.3.0
 pkgrel=0
 pkgdesc="Rufus-compatible bootable USB creator for Linux (static musl build, CLI-only)"
 url="https://github.com/mohammed-abdelghani/rufus-linux"
+maintainer="Mohammed Abdelghani <353394032+mohammed-abdelghani@users.noreply.github.com>"
 arch="x86_64 aarch64 armv7 x86"
 license="GPL-3.0-only"
 # The binary is fully static (musl, no GUI): no runtime dependencies.
@@ -25,6 +26,12 @@ case "$CARCH" in
 esac
 
 source="rufus-linux-v${pkgver}-${_asset_arch}-musl.tar.gz"
+
+# abuild requires a checksum per source. The tarball checksum differs per
+# arch, so generate it after placing the tarball next to this APKBUILD:
+#   abuild checksum
+# (CI's prebuilt .apk path does not use this file.)
+sha512sums="__GENERATE_WITH_abuild_checksum__"
 
 prepare() {
     # verify against the release checksum manifest when it is present in
