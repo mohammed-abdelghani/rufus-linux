@@ -126,31 +126,32 @@ BIN=""
 UNINSTALL_CMDS=""
 
 install_pkg() { # path
+    : > "$WORK/install.log"
     case "$PKG_KIND" in
-        deb)     apt-get update -qq >/dev/null 2>&1
-                 apt-get install -y --no-install-recommends "$1" >/dev/null 2>&1 ;;
+        deb)     apt-get update -qq >>"$WORK/install.log" 2>&1
+                 apt-get install -y --no-install-recommends "$1" >>"$WORK/install.log" 2>&1 ;;
         rpm)
                  case "$PKG_MGR" in
-                     dnf)    dnf install -y -q "$1" >/dev/null 2>&1 ;;
-                     zypper) zypper --no-confirm install -q "$1" >/dev/null 2>&1 ;;
-                     yum)    yum install -y "$1" >/dev/null 2>&1 ;;
+                     dnf)    dnf install -y -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     zypper) zypper --no-confirm install -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     yum)    yum install -y "$1" >>"$WORK/install.log" 2>&1 ;;
                      apt)    # i386 Debian-family image: rpm is not native but
                              # is installable; deps are minimal and satisfied
-                             apt-get update -qq >/dev/null 2>&1
-                             apt-get install -y -qq rpm >/dev/null 2>&1
-                             rpm -i "$1" >/dev/null 2>&1 ;;
-                     *)      rpm -i "$1" >/dev/null 2>&1 ;;
+                             apt-get update -qq >>"$WORK/install.log" 2>&1
+                             apt-get install -y -qq rpm >>"$WORK/install.log" 2>&1
+                             rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
+                     *)      rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
                  esac ;;
-        apk)     apk add --allow-untrusted "$1" >/dev/null 2>&1 ;;
-        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >/dev/null 2>&1 ;;
+        apk)     apk add --allow-untrusted "$1" >>"$WORK/install.log" 2>&1 ;;
+        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >>"$WORK/install.log" 2>&1 ;;
         tar.gz|musl-tar)
                  mkdir -p /opt/rufus-linux
                  tar -xzf "$1" -C /opt/rufus-linux --strip-components=1 ;;
         appimage)
                  chmod +x "$1"
-                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >/dev/null 2>&1 || true
+                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >>"$WORK/install.log" 2>&1 || true
                  mkdir -p "$WORK/squashfs-root"
-                 (cd "$WORK" && "$1" --appimage-extract >/dev/null 2>&1) ;;
+                 (cd "$WORK" && "$1" --appimage-extract >>"$WORK/install.log" 2>&1) ;;
         *) return 2 ;;
     esac
 }
@@ -196,7 +197,7 @@ RC=$?
 if [ $RC -eq 0 ]; then
     pass "install" "rc=0 via $PKG_MGR/$PKG_KIND"
 else
-    fail "install" "installer rc=$RC"
+    fail "install" "installer rc=$RC: $(tail -4 "$WORK/install.log" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
 fi
 
 # ---- 2. file layout ---------------------------------------------------------
