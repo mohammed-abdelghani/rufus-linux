@@ -99,7 +99,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Cache ISOs and initramfs
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             tests/e2e/cache/isos
@@ -162,7 +162,7 @@ jobs:
 
       - name: Upload shard report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-report-${{ matrix.shard }}
           path: ${{ env.REPORT_DIR }}/${{ matrix.shard }}/
@@ -172,7 +172,7 @@ jobs:
       # scenario that produced no E2E:: markers
       - name: Upload guest logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-guestlogs-${{ matrix.shard }}
           path: |
@@ -199,7 +199,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
 
       - name: Download shard reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: e2e-report-*
           path: reports-shards
@@ -274,14 +274,14 @@ jobs:
 
       - name: Upload merged report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-report-merged
           path: tests/e2e/reports/merged/
 
       - name: Post report comment on PR
         if: github.event_name == 'pull_request' && always()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');

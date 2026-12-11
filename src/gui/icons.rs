@@ -72,8 +72,12 @@ fn hex_color(color: u32) -> String {
 /// Rasterize an icon into a square `px`-pixel premultiplied-RGBA bitmap.
 fn rasterize(kind: IconKind, color: &str, px: u32) -> anyhow::Result<IconBitmap> {
     let src = svg_source(kind).replace("#ICON", color);
-    let tree = resvg::usvg::Tree::from_str(&src, &resvg::usvg::Options::default())
-        .map_err(|e| anyhow::anyhow!("icon parse failed: {e}"))?;
+    let tree = resvg::usvg::Tree::from_str(
+        &src,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .map_err(|e| anyhow::anyhow!("icon parse failed: {e}"))?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px).context("icon pixmap alloc")?;
     let s = px as f32 / tree.size().width();
     resvg::render(

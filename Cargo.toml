@@ -54,7 +54,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 # RGBA bitmaps at startup-size with resvg (pure Rust, no C toolchain). The
 # "text"/"system-fonts"/"raster-images" features stay off — the icons are pure
 # vector shapes.
-resvg = { version = "0.50", default-features = false, optional = true }
+resvg = { version = "0.51", default-features = false, optional = true }
 ab_glyph = { version = "0.2", optional = true }
 # Text shaping + bidi for the multilingual UI (Arabic/Hebrew/Indic/Thai scripts
 # in the Rufus locale set); pure Rust, no C toolchain needed.
