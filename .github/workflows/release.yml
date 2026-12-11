@@ -175,9 +175,50 @@ jobs:
     with:
       mode: "full"
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
       issues: write
+
+  # The generated docs/PACKAGE-TEST-RESULTS.md is published as a docs PR,
+  # mirroring how e2e.yml publishes TEST-RESULTS.md. Needs the write
+  # token, so it lives here rather than inside package-tests.yml.
+  publish-docs:
+    name: publish package-test docs
+    runs-on: ubuntu-latest
+    needs: package-tests
+    if: success() && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-test-report
+          path: pkgdoc
+
+      - name: Publish PACKAGE-TEST-RESULTS update as a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cp pkgdoc/docs/PACKAGE-TEST-RESULTS.md docs/PACKAGE-TEST-RESULTS.md
+          if git diff --quiet -- docs/PACKAGE-TEST-RESULTS.md && git ls-files --error-unmatch docs/PACKAGE-TEST-RESULTS.md >/dev/null 2>&1; then
+            echo "PACKAGE-TEST-RESULTS.md unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B docs/package-test-results
+          git add docs/PACKAGE-TEST-RESULTS.md
+          git commit -m "docs: update PACKAGE-TEST-RESULTS.md from package test run ${GITHUB_RUN_ID}" || exit 0
+          git push --force-with-lease origin docs/package-test-results
+          gh pr create --title "docs: update PACKAGE-TEST-RESULTS.md" \
+            --body "Automated regeneration from package test run ${GITHUB_RUN_ID} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            --head docs/package-test-results --base main || true
 
   publish:
     name: publish release

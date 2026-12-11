@@ -451,9 +451,10 @@ jobs:
     needs: [containers, qemu-pkexec, canary]
     if: always()
     runs-on: ubuntu-latest
+    # read-only: doc publishing happens in release.yml (which holds the
+    # write token); reusable callers may only grant what they declare.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -480,27 +481,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: package-test-report
-          path: tests/package/reports/
-
-      - name: Publish doc update as PR (main pushes only)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          if git diff --quiet -- docs/PACKAGE-TEST-RESULTS.md && git ls-files --error-unmatch docs/PACKAGE-TEST-RESULTS.md >/dev/null 2>&1; then
-            echo "PACKAGE-TEST-RESULTS.md unchanged"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B docs/package-test-results
-          git add docs/PACKAGE-TEST-RESULTS.md
-          git commit -m "docs: update PACKAGE-TEST-RESULTS.md from package test run ${GITHUB_RUN_ID}" || exit 0
-          git push --force-with-lease origin docs/package-test-results
-          gh pr create --title "docs: update PACKAGE-TEST-RESULTS.md" \
-            --body "Automated regeneration from package test run ${GITHUB_RUN_ID}." \
-            --head docs/package-test-results --base main || true
+          path: |
+            tests/package/reports/
+            docs/PACKAGE-TEST-RESULTS.md
 
       - name: Fail if any required package failed
         run: |
