@@ -107,6 +107,16 @@ if [ "$GUI_SMOKE" = "1" ]; then
         pacman) pm_install_deps xorg-server-xvfb xorg-xauth xdotool ttf-dejavu >/dev/null || DEPS_DONE=0 ;;
         apk)    pm_install_deps xvfb xauth xdotool font-dejavu >/dev/null || DEPS_DONE=0 ;;
     esac
+    # AppImages do not bundle the X11 client libs the binary links against
+    # (same set the .deb/.rpm declare as Depends) — a real desktop has them,
+    # so the test env must install them explicitly
+    if [ "$PKG_KIND" = "appimage" ]; then
+        case "$PKG_MGR" in
+            apt)    pm_install_deps libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrandr2 libxrender1 libxext6 libxxf86vm1 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 >/dev/null || DEPS_DONE=0 ;;
+            dnf|zypper) pm_install_deps libX11 libxcb libX11-xcb libXcursor libXi libXrandr libXrender libXext libXxf86vm libXinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+            pacman) pm_install_deps libx11 libxcb libxcursor libxi libxrandr libxrender libxext libxxf86vm libxinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+        esac
+    fi
 fi
 [ "$DEPS_DONE" = "1" ] && pass "test-deps" "installed" || fail "test-deps" "could not install test dependencies"
 

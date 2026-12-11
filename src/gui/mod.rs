@@ -933,6 +933,8 @@ struct App {
     glyph_cache: GlyphCache,
     /// FIX(icons-svg): memoized SVG icon bitmaps (kind, scheme, size)
     icon_cache: icons::IconCache,
+    /// last idle-heartbeat timestamp (event-loop liveness debug)
+    hb: Instant,
 }
 
 enum WorkerMsg {
@@ -1089,6 +1091,7 @@ impl App {
             layout_cache: RefCell::new(HashMap::new()),
             glyph_cache: RefCell::new(HashMap::new()),
             icon_cache: RefCell::new(HashMap::new()),
+            hb: Instant::now(),
         }
     }
 
@@ -2331,6 +2334,13 @@ impl ApplicationHandler for App {
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(50)));
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(500)));
+            // idle heartbeat (~2 s): proves the event loop is still turning
+            // over — the Xvfb package smoke uses it to tell "close event
+            // never arrived" apart from "event loop is wedged"
+            if self.hb.elapsed() >= Duration::from_secs(2) {
+                self.hb = now;
+                tracing::debug!("event-loop heartbeat");
+            }
         }
     }
 }
