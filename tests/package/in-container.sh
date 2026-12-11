@@ -356,7 +356,7 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
         ( xvfb-run -a -s "-screen 0 1280x800x24" timeout 30 "$GUIBIN" >"$LOGF" 2>&1 ) &
         GPID=$!
         sleep 10
-        WID="$(xdotool search --name "rufus" 2>/dev/null | head -1)"
+        WID="$(xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
         if [ -n "$WID" ]; then
             xdotool windowclose "$WID" 2>/dev/null || xdotool key --window "$WID" ctrl+q 2>/dev/null || true
         fi
