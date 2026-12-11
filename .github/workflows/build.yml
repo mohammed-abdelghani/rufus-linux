@@ -501,7 +501,12 @@ jobs:
           # abuild refuses to run as root; build as an unprivileged user
           docker run --rm -v "$PWD/apkbuild:/work" -w /work alpine:3.21 \
             sh -c "apk add abuild >/dev/null && adduser -D builder && addgroup builder abuild && \
-              chown -R builder /work && su - builder -c 'cd /work && abuild-keygen -a -n && abuild -r'"
+              chown -R builder /work && \
+              su - builder -c 'cd /work && abuild-keygen -a -n' && \
+              install -m644 /home/builder/.abuild/*.pub /etc/apk/keys/ && \
+              su - builder -c 'cd /work && abuild -r -P /work'"
+          # abuild drops the apk under a repo/arch subdir; flatten for upload
+          find apkbuild -mindepth 2 -name '*.apk' -exec mv -n {} apkbuild/ \;
           ls -la apkbuild/*.apk
 
       - name: Upload dist-apk artifact
