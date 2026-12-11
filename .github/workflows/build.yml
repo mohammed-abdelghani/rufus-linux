@@ -432,10 +432,12 @@ jobs:
       - name: makepkg in archlinux container
         run: |
           set -euxo pipefail
-          # makepkg refuses to run as root; build as an unprivileged user
+          # pacman needs root; makepkg refuses it. Install deps as root,
+          # then build as an unprivileged user.
           docker run --rm -v "$PWD/archpkg:/work" -w /work archlinux:latest \
-            bash -c "useradd -m builder && chown -R builder /work && \
-              su builder -c 'pacman -Syu --noconfirm --needed base-devel >/dev/null && makepkg -f --noconfirm'"
+            bash -c "pacman -Syu --noconfirm --needed base-devel >/dev/null && \
+              useradd -m builder && chown -R builder /work && \
+              su - builder -c 'makepkg -f --noconfirm'"
           ls -la archpkg/*.pkg.tar.zst
 
       - name: Upload dist-archpkg artifact
@@ -493,7 +495,7 @@ jobs:
           # abuild refuses to run as root; build as an unprivileged user
           docker run --rm -v "$PWD/apkbuild:/work" -w /work alpine:3.21 \
             sh -c "apk add --no-cache abuild >/dev/null && adduser -D builder && \
-              chown -R builder /work && su builder -c 'abuild-keygen -a >/dev/null 2>&1; abuild -r'"
+              chown -R builder /work && su - builder -c 'abuild-keygen -a >/dev/null 2>&1; abuild -r'"
           ls -la apkbuild/*.apk
 
       - name: Upload dist-apk artifact
