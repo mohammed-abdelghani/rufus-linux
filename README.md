@@ -122,7 +122,7 @@ per-run results are in
 [Package test results](docs/PACKAGE-TEST-RESULTS.md). "Supported"
 above means the package passed that matrix; experimental arches are
 labeled as such. Build and test details:
-[Packaging](docs/PACKAGING.md).
+[Packaging and per-package tests](docs/PACKAGING.md).
 
 **Verify your download** — every release ships `SHA256SUMS.txt` and
 `SHA512SUMS.txt` plus a cosign-signed checksum bundle:
@@ -252,7 +252,7 @@ rufus-linux writes partition tables, formats filesystems, flashes raw images, an
 | [Testing](docs/TESTING.md) | how to run the unit and e2e suites, read reports, add scenarios |
 | [Safety and trust](docs/SAFETY.md) | verified safety guarantees, privilege model, known gaps |
 | [Test results](docs/TEST-RESULTS.md) | generated emulated results and submitted hardware reports |
-| [Packaging](docs/PACKAGING.md) | package formats, how they are built, per-package tests, verification |
+| [Packaging and per-package tests](docs/PACKAGING.md) | package formats, how they are built, per-package tests, verification |
 | [Package test results](docs/PACKAGE-TEST-RESULTS.md) | generated per-package install/test matrix |
 | [Third-party assets and their provenance](ASSETS.md) | bundled asset sources and licenses |
 | [Changelog](CHANGELOG.md) | release history |
