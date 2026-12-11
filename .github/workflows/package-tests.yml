@@ -188,7 +188,7 @@ jobs:
             -e PKG_PATH -e PKG_KIND -e PKG_MGR -e EXPECT_STATIC -e GUI_SMOKE \
             -e WRITE_TEST -e UPGRADE_PKG -e EXPERIMENTAL -e EXPECT_VER -e ISO_PATH \
             -e RESULT_JSON -e DISTRO_ID -e ARCH_LABEL -e ENV_LABEL -e PKG_NAME \
-            "$IMAGE" bash /work/tests/package/in-container.sh
+            "$IMAGE" sh /work/tests/package/in-container.sh
 
       - name: Upload result
         if: always()

@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# POSIX sh: must also run on busybox ash (Alpine has no bash).
 # Per-package install/run test — runs INSIDE the target container as root.
 #
 # Environment inputs (set by the package-tests workflow):
@@ -22,7 +23,8 @@
 # non-zero when any check failed. It never skips silently: a check that
 # cannot run records FAIL with the reason.
 
-set -uo pipefail
+set -u
+set -o pipefail 2>/dev/null || true  # busybox ash may lack pipefail
 
 PKG_PATH="${PKG_PATH:?}"
 PKG_KIND="${PKG_KIND:?}"
