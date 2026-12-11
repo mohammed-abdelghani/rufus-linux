@@ -28,3 +28,5 @@ vm/
 release-assets/
 signed/
 verify/
+__pycache__/
+*.pyc
