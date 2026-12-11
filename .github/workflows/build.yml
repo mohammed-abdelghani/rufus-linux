@@ -482,12 +482,13 @@ jobs:
           pkgrel=1
           pkgdesc="Rufus-compatible bootable USB creator for Linux (static CLI build)"
           url="${HOMEPAGE}"
+          maintainer="${MAINTAINER}"
           arch="x86_64"
           license="GPL-3.0-only"
           # fully static musl binary: no library deps at all
           source="rufus-linux LICENSE"
-          sha512sums="$S_BIN
-          $S_LIC"
+          sha512sums="$S_BIN  rufus-linux
+          $S_LIC  LICENSE"
           package() {
             install -Dm755 "\$srcdir/rufus-linux" "\$pkgdir/usr/bin/rufus-linux"
             install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
