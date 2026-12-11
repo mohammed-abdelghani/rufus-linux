@@ -504,9 +504,8 @@ jobs:
               chown -R builder /work && \
               su - builder -c 'cd /work && abuild-keygen -a -n' && \
               install -m644 /home/builder/.abuild/*.pub /etc/apk/keys/ && \
-              su - builder -c 'cd /work && abuild -r -P /work'"
-          # abuild drops the apk under a repo/arch subdir; flatten for upload
-          find apkbuild -mindepth 2 -name '*.apk' -exec mv -n {} apkbuild/ \;
+              su - builder -c 'cd /work && abuild -r -P /work' && \
+              find /work -mindepth 2 -name '*.apk' -exec mv -n {} /work/ \;"
           ls -la apkbuild/*.apk
 
       - name: Upload dist-apk artifact
