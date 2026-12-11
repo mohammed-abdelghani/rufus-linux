@@ -87,7 +87,8 @@ jobs:
           - { id: rpm-x86_64-centos7,     image: centos:7,              pkg: "rufus-linux-0.3.0-5.x86_64.rpm",           kind: rpm,          mgr: yum,    arch: x86_64,  distro: "centos:7",         static: "0", gui: "0", write: "1", experimental: true }
           - { id: tar-amd64-debian12,     image: debian:12,             pkg: "rufus-linux-v0.3.0-x86_64.tar.gz",         kind: tar.gz,       mgr: apt,    arch: x86_64,  distro: "debian:12",        static: "0", gui: "1", write: "1" }
           - { id: tar-amd64-fedora41,     image: fedora:41,             pkg: "rufus-linux-v0.3.0-x86_64.tar.gz",         kind: tar.gz,       mgr: dnf,    arch: x86_64,  distro: "fedora:41",        static: "0", gui: "1", write: "1" }
-          - { id: appimage-x86_64-ubuntu2204, image: ubuntu:22.04,      pkg: "rufus-linux-v0.3.0-x86_64.AppImage",       kind: appimage,     mgr: apt,    arch: x86_64,  distro: "ubuntu:22.04",     static: "0", gui: "1", write: "1", smoke: true }
+          - { id: appimage-x86_64-ubuntu2204, image: ubuntu:22.04,      pkg: "rufus-linux-0.3.0-x86_64.AppImage",         kind: appimage,     mgr: apt,    arch: x86_64,  distro: "ubuntu:22.04",     static: "0", gui: "1", write: "1", smoke: true }
+          - { id: apk-x86_64-alpine321,   image: alpine:3.21,           pkg: "rufus-linux-0.3.0-r1.apk",                 kind: apk,          mgr: apk,    arch: x86_64,  distro: "alpine:3.21",      static: "1", gui: "0", write: "1", smoke: true }
           - { id: musl-x86_64-alpine321,  image: alpine:3.21,           pkg: "rufus-linux-v0.3.0-x86_64-musl.tar.gz",    kind: musl-tar,     mgr: apk,    arch: x86_64,  distro: "alpine:3.21",      static: "1", gui: "0", write: "1", smoke: true }
           # ---------- i686 (32-bit) ----------
           - { id: deb-i386-ubuntu2204,    image: i386/ubuntu:22.04,     pkg: "rufus-linux_0.3.0-5_i386.deb",             kind: deb,          mgr: apt,    arch: i686,    distro: "ubuntu:22.04 (i386)", static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_i386.deb" }
@@ -96,20 +97,16 @@ jobs:
           # ---------- armv7 ----------
           - { id: deb-armhf-ubuntu2204,   image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux_0.3.0-5_armhf.deb",            kind: deb,          mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux_0.2.0-5_armhf.deb", qemu: true }
           - { id: rpm-armv7hl-ubuntu2204, image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux-0.3.0-5.armv7hl.rpm",          kind: rpm,          mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.armv7hl.rpm", qemu: true }
-          - { id: apk-armv7-alpine321,    image: arm32v7/alpine:3.21,   pkg: "rufus-linux-v0.3.0-armv7.apk",             kind: apk,          mgr: apk,    arch: armv7,   distro: "alpine:3.21 (armv7)", static: "1", gui: "0", write: "1", qemu: true }
           - { id: musl-armv7-alpine321,   image: arm32v7/alpine:3.21,   pkg: "rufus-linux-v0.3.0-armv7-musl.tar.gz",     kind: musl-tar,     mgr: apk,    arch: armv7,   distro: "alpine:3.21 (armv7)", static: "1", gui: "0", write: "1", qemu: true }
           # ---------- aarch64 ----------
           - { id: deb-arm64-ubuntu2204,   image: arm64v8/ubuntu:22.04,  pkg: "rufus-linux_0.3.0-5_arm64.deb",             kind: deb,          mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux_0.2.0-5_arm64.deb", qemu: true }
           - { id: rpm-aarch64-fedora41,   image: arm64v8/fedora:41,     pkg: "rufus-linux-0.3.0-5.aarch64.rpm",          kind: rpm,          mgr: dnf,    arch: aarch64, distro: "fedora:41 (arm64)",   static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.aarch64.rpm", qemu: true }
-          - { id: apk-aarch64-alpine321,  image: arm64v8/alpine:3.21,   pkg: "rufus-linux-v0.3.0-aarch64.apk",           kind: apk,          mgr: apk,    arch: aarch64, distro: "alpine:3.21 (arm64)", static: "1", gui: "0", write: "1", qemu: true }
           - { id: musl-aarch64-alpine321, image: arm64v8/alpine:3.21,   pkg: "rufus-linux-v0.3.0-aarch64-musl.tar.gz",   kind: musl-tar,     mgr: apk,    arch: aarch64, distro: "alpine:3.21 (arm64)", static: "1", gui: "0", write: "1", qemu: true }
-          - { id: appimage-aarch64-ubuntu2204, image: arm64v8/ubuntu:22.04, pkg: "rufus-linux-v0.3.0-aarch64.AppImage", kind: appimage,     mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", qemu: true }
+          - { id: appimage-aarch64-ubuntu2204, image: arm64v8/ubuntu:22.04, pkg: "rufus-linux-0.3.0-aarch64.AppImage", kind: appimage,     mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", qemu: true }
           # ---------- Arch Linux (.pkg.tar.zst) ----------
-          - { id: pkgarch-x86_64-archlinux, image: archlinux:latest,    pkg: "rufus-linux-v0.3.0-x86_64.pkg.tar.zst",     kind: pkg.tar.zst,  mgr: pacman, arch: x86_64,  distro: "archlinux:latest",   static: "0", gui: "1", write: "1", smoke: true }
-          - { id: pkgarch-aarch64-archlinuxarm, image: archlinuxarm/archlinux:latest, pkg: "rufus-linux-v0.3.0-aarch64.pkg.tar.zst", kind: pkg.tar.zst, mgr: pacman, arch: aarch64, distro: "archlinuxarm (arm64)", static: "0", gui: "0", write: "1", qemu: true, experimental: true }
-          - { id: pkgarch-armv7-archlinuxarm, image: archlinuxarm/archlinux:latest, pkg: "rufus-linux-v0.3.0-armv7.pkg.tar.zst", kind: pkg.tar.zst, mgr: pacman, arch: armv7, distro: "archlinuxarm (armv7)", static: "0", gui: "0", write: "1", qemu: true, experimental: true }
-          # NOTE: archlinuxarm/archlinux:latest is a multi-arch manifest; the
-          # job pins the arch via docker --platform below.
+          - { id: pkgarch-x86_64-archlinux, image: archlinux:latest,    pkg: "rufus-linux-0.3.0-1-x86_64.pkg.tar.zst",   kind: pkg.tar.zst,  mgr: pacman, arch: x86_64,  distro: "archlinux:latest",   static: "0", gui: "1", write: "1", smoke: true }
+          # NOTE: .pkg.tar.zst is only built for x86_64; archlinuxarm is not
+          # shipped and therefore not tested.
 
     steps:
       - uses: actions/checkout@v4
@@ -170,12 +167,8 @@ jobs:
             echo "f28171c35bbf623aa3cbaec4b8b29297f13095b892c1a283b15970f7eb490f2d  iso/alpine.iso" | sha256sum -c -
           fi
           IMAGE="${{ matrix.image }}"
-          # archlinuxarm/archlinux is a multi-arch manifest: pin the platform
-          case "${{ matrix.id }}" in
-            pkgarch-aarch64*) IMAGE="archlinuxarm/archlinux:latest"; PLATFORM="linux/arm64" ;;
-            pkgarch-armv7*)   IMAGE="archlinuxarm/archlinux:latest"; PLATFORM="linux/arm/v7" ;;
-            *)                PLATFORM="linux/amd64" ;;
-          esac
+          # archlinuxarm manifest pinning removed: only x86_64 .pkg.tar.zst
+          # is shipped, and it runs on plain archlinux:latest (amd64).
           # i386/arm images need their platform too
           case "${{ matrix.image }}" in
             i386/*)     PLATFORM="linux/386" ;;

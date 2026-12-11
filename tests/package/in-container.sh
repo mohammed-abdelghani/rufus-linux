@@ -347,24 +347,29 @@ fi
 
 # ---- 7. GUI smoke (Xvfb) -------------------------------------------------------
 if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
-    if have xvfb-run && have xdotool; then
+    if have Xvfb && have xdotool; then
         GUIBIN="$BIN"
         [ "$PKG_KIND" = "appimage" ] && GUIBIN="$WORK/squashfs-root/AppRun"
         LOGF="$WORK/gui.log"
-        # start, give it time to map the window, close it via WM_DELETE,
-        # require exit within the timeout and no panic in the log
-        ( xvfb-run -a -s "-screen 0 1280x800x24" timeout 30 "$GUIBIN" >"$LOGF" 2>&1 ) &
-        GPID=$!
+        # fixed display so xdotool can reach the same X server as the app
+        # (xvfb-run -a picks a random display the test can't see)
+        Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 &
+        XPID=$!
+        sleep 1
+        DISPLAY=:77 timeout 30 "$GUIBIN" >"$LOGF" 2>&1 &
+        APID=$!
         sleep 10
-        WID="$(xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
+        WID="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
         if [ -n "$WID" ]; then
-            xdotool windowclose "$WID" 2>/dev/null || xdotool key --window "$WID" ctrl+q 2>/dev/null || true
+            DISPLAY=:77 xdotool windowclose "$WID" 2>/dev/null \
+                || DISPLAY=:77 xdotool key --window "$WID" ctrl+q 2>/dev/null || true
         fi
-        wait $GPID; GRC=$?
+        wait $APID; GRC=$?
+        kill $XPID 2>/dev/null; wait $XPID 2>/dev/null || true
         if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
             # 124 = still running at timeout -> we failed to close it: FAIL
             [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
-                            || fail "gui-smoke" "did not exit within 30s of close"
+                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none})"
         else
             fail "gui-smoke" "exit rc=$GRC: $(tail -3 "$LOGF" | tr '\n' ' ' | cut -c1-200)"
         fi
@@ -372,7 +377,7 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
             fail "gui-smoke" "panic in GUI log: $(grep -i panic "$LOGF" | head -1 | cut -c1-160)"
         fi
     else
-        record "gui-smoke" skip "xvfb/xdotool unavailable"
+        record "gui-smoke" skip "Xvfb/xdotool unavailable"
     fi
 fi
 

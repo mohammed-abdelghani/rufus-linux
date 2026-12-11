@@ -308,7 +308,7 @@ struct Fonts {
 
 /// System font locations for the primary UI font (DejaVu covers Latin, Greek,
 /// Cyrillic, Hebrew, Arabic).
-const PRIMARY_FONTS: [(&str, &str); 2] = [
+const PRIMARY_FONTS: &[(&str, &str)] = &[
     (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -317,15 +317,38 @@ const PRIMARY_FONTS: [(&str, &str); 2] = [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ),
+    // Fedora/RHEL, Alpine: fonts live directly under dejavu/
+    (
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    ),
+    // Fedora/RHEL dejavu-sans-fonts package layout
+    (
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    ),
+    // Arch (ttf-dejavu) and openSUSE TTF-style layout
+    (
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    ),
+    // Fedora liberation-sans package layout
+    (
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+    ),
 ];
 
 /// Directories scanned for per-script fallback fonts (Debian/Ubuntu Noto
 /// packaging paths; best-effort, missing entries are skipped silently).
-const FALLBACK_DIRS: [&str; 4] = [
+const FALLBACK_DIRS: [&str; 7] = [
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/opentype/noto",
     "/usr/share/fonts/noto",
     "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/TTF",
+    "/usr/share/fonts/noto-cjk",
 ];
 
 fn load_font_entry(path: &str) -> Option<FontEntry> {
