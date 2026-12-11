@@ -199,7 +199,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
 
       - name: Download shard reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: e2e-report-*
           path: reports-shards
