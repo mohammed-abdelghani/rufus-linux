@@ -101,8 +101,8 @@ Prebuilt release packages are attached to each
 |---|---|---|
 | `.tar.gz` (glibc) | any glibc >= 2.17 distro | x86_64, i686, aarch64, armv7 |
 | `.tar.gz` (musl, static) | Alpine and other musl systems — **CLI only** | x86_64, i686, aarch64, armv7 |
-| `.deb` | Debian, Ubuntu, derivatives | amd64, i386, arm64, armhf (+ experimental riscv64, ppc64el) |
-| `.rpm` | Fedora, RHEL, openSUSE | x86_64, i686, aarch64, armv7hl (+ experimental riscv64, ppc64le) |
+| `.deb` | Debian, Ubuntu, derivatives | amd64, i386, arm64, armhf (+ experimental riscv64) |
+| `.rpm` | Fedora, RHEL, openSUSE | x86_64, i686, aarch64, armv7hl (+ experimental riscv64) |
 | `.pkg.tar.zst` | Arch Linux (`pacman -U`) | x86_64 |
 | `.apk` | Alpine (`apk add --allow-untrusted`) — **CLI only** | x86_64 |
 | `.AppImage` | any distro with FUSE — GUI; see note below | x86_64, aarch64 |

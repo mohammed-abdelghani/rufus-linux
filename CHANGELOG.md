@@ -14,9 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plus an AUR-ready source PKGBUILD in `packaging/aur/`; Alpine `.apk`
   via `packaging/alpine/APKBUILD`; AppImage (x86_64, aarch64) built
   with a hash-pinned type2-runtime.
-- Experimental architectures: riscv64 and ppc64le glibc builds
-  (tarball + deb + rpm), labeled experimental until their package
-  tests pass.
+- Experimental architecture: riscv64 glibc builds (tarball + deb +
+  rpm, glibc floor 2.27 — zig's minimum for that target), labeled
+  experimental until their package tests pass. ppc64le was attempted
+  and dropped: zig 0.17.1 cannot link its glibc unwind library.
 - Per-package test pipeline (`.github/workflows/package-tests.yml` +
   `tests/package/`): every release artifact is installed and exercised
   inside a clean container of its target distro — native package

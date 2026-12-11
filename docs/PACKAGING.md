@@ -8,8 +8,8 @@ artifact is tested in its own target environment before publish.
 | Format | Contents | Architectures | Status |
 |---|---|---|---|
 | `.tar.gz` | binary + LICENSE + README | x86_64, i686, aarch64, armv7 (glibc >= 2.17); x86_64-musl, i686-musl, aarch64-musl, armv7-musl (static) | supported |
-| `.deb` | binary, desktop entry, icon, metainfo, license | amd64, i386, arm64, armhf, riscv64*, ppc64el* | supported (*experimental) |
-| `.rpm` | same payload as .deb | x86_64, i686, aarch64, armv7hl, riscv64*, ppc64le* | supported (*experimental) |
+| `.deb` | binary, desktop entry, icon, metainfo, license | amd64, i386, arm64, armhf, riscv64* | supported (*experimental) |
+| `.rpm` | same payload as .deb | x86_64, i686, aarch64, armv7hl, riscv64* | supported (*experimental) |
 | `.pkg.tar.zst` | same payload as .deb | x86_64 | supported |
 | `.apk` | static musl CLI binary | x86_64 | supported (CLI-only) |
 | `.AppImage` | glibc GUI binary + type2 runtime | x86_64, aarch64 | supported |
@@ -35,6 +35,10 @@ pass and are labeled experimental in the report.
   operations through the GUI require the deb/rpm/tarball install**;
   this is documented in the AppImage's metainfo `launchable` caveat and
   tested for the CLI path only.
+- **ppc64le is not shipped.** It was attempted as an experimental
+  target, but zig 0.17.1 cannot link its glibc unwind library
+  (`__snprintfieee128` undefined in libunwind). Revisit with a newer
+  zig or a different linker.
 - **Flatpak/Snap are not shipped.** Both sandbox the application away
   from raw block devices (`/dev/sdX`, `/dev/mapper/...`) and from the
   polkit `exec` action the privileged helper needs. A working write tool

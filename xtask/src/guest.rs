@@ -128,6 +128,7 @@ mount -t devtmpfs none /dev
 # load the drivers the scenario disks need (modules ship in /lib/modules)
 for m in scsi_mod sd_mod sr_mod cdrom ata_piix usb_storage xhci_hcd xhci_pci \
          nvme nvme_core virtio_blk loop ext4 vfat exfat ntfs3 isofs \
+         nls_iso8859-1 nls_cp437 \
          fuse dm_mod; do
   if modprobe "$m" 2>/tmp/modprobe.err; then
     echo "E2E::MOD $m ok"
@@ -158,13 +159,13 @@ pub fn ensure_initramfs(cache_dir: &Path, rufus_bin: &Path) -> Result<PathBuf> {
     let krel = kernel_release()?;
     let out = cache_dir.join(format!("initramfs-{krel}.cpio"));
     let stamp = cache_dir.join(format!("initramfs-{krel}.stamp"));
-    // v6: xhci_pci module + rufus binary fingerprint in the stamp so a
-    // rebuilt binary invalidates the cached initramfs
+    // v7: nls_iso8859-1/nls_cp437 modules + rufus binary fingerprint in
+    // the stamp so a rebuilt binary invalidates the cached initramfs
     let bin_fp = fs::metadata(rufus_bin)
         .and_then(|m| m.modified())
         .map(|t| format!("{t:?}"))
         .unwrap_or_default();
-    let stamp_data = format!("v6\n{krel}\n{}\n{bin_fp}\n", rufus_bin.display());
+    let stamp_data = format!("v7\n{krel}\n{}\n{bin_fp}\n", rufus_bin.display());
     if out.exists()
         && stamp.exists()
         && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_data.as_str())

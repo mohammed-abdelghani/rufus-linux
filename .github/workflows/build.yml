@@ -14,7 +14,7 @@ on:
         type: string
         default: ""
       include_experimental:
-        description: "include riscv64/ppc64le experimental targets"
+        description: "include riscv64 experimental targets"
         required: false
         type: boolean
         default: true
@@ -77,6 +77,9 @@ jobs:
             cross_ld: arm-linux-gnueabihf-gcc
             foreign_arch: armhf
           # ---- experimental glibc targets (tarball + deb + rpm, untested) ----
+          # ppc64le was attempted and dropped: zig 0.17.1 cannot link its
+          # glibc unwind library (undefined __snprintfieee128). riscv64
+          # builds at glibc floor 2.27 (zig's minimum for that target).
           - slug: riscv64-gnu
             kind: gnu
             experimental: true
@@ -89,18 +92,6 @@ jobs:
             cross_pkg: gcc-riscv64-linux-gnu
             cross_ld: riscv64-linux-gnu-gcc
             foreign_arch: riscv64
-          - slug: ppc64le-gnu
-            kind: gnu
-            experimental: true
-            target: powerpc64le-unknown-linux-gnu
-            glibc_floor: "2.19"
-            deb_arch: ppc64el
-            rpm_arch: ppc64le
-            asset_arch: ppc64le
-            lib_triplet: powerpc64le-linux-gnu
-            cross_pkg: gcc-powerpc64le-linux-gnu
-            cross_ld: powerpc64le-linux-gnu-gcc
-            foreign_arch: ppc64el
           # ---- static musl targets (CLI-only, .tar.gz) ----
           - slug: x86_64-musl
             kind: musl
