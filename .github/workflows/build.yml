@@ -500,7 +500,7 @@ jobs:
           set -euxo pipefail
           # abuild refuses to run as root; build as an unprivileged user
           docker run --rm -v "$PWD/apkbuild:/work" -w /work alpine:3.21 \
-            sh -c "apk add --no-cache abuild >/dev/null && adduser -D builder && addgroup builder abuild && \
+            sh -c "apk add abuild >/dev/null && adduser -D builder && addgroup builder abuild && \
               chown -R builder /work && su - builder -c 'cd /work && yes "" | abuild-keygen -a && abuild -r'"
           ls -la apkbuild/*.apk
 
