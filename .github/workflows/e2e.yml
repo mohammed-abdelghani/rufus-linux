@@ -84,10 +84,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install X11 development libraries
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
+          sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
 
       - name: Install e2e guest + verification tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
           sudo apt-get update -qq
           sudo apt-get install -qq -y \
             qemu-system-x86 ovmf seabios \
@@ -196,7 +199,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install X11 development libraries
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
+          sudo apt-get update -qq && sudo apt-get install -qq -y libx11-dev libx11-xcb-dev
 
       - name: Download shard reports
         uses: actions/download-artifact@v8

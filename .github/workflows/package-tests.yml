@@ -208,6 +208,7 @@ jobs:
 
       - name: Install QEMU + cloud-init seed tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
           sudo apt-get update -qq
           sudo apt-get install -qq -y qemu-system-x86 qemu-utils \
             cloud-image-utils xorriso genisoimage e2fsprogs util-linux
