@@ -24,7 +24,9 @@
 # cannot run records FAIL with the reason.
 
 set -u
-set -o pipefail 2>/dev/null || true  # busybox ash may lack pipefail
+# busybox ash / dash may lack pipefail; probe in a subshell — a failed
+# `set -o pipefail` is fatal in dash before `|| true` can run
+if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
 PKG_PATH="${PKG_PATH:?}"
 PKG_KIND="${PKG_KIND:?}"
