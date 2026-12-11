@@ -43,6 +43,17 @@ body:
       placeholder: "e.g. ThinkPad T480, i5-8350U"
     validations:
       required: true
+  - type: input
+    id: package
+    attributes:
+      label: Package format and distro
+      description: >-
+        Which package you installed and on what distro, e.g.
+        "deb (amd64) on Ubuntu 24.04", "rpm on Fedora 41", "tar.gz",
+        "AppImage", "apk on Alpine 3.21" or "source build".
+      placeholder: "e.g. deb (amd64) on Ubuntu 24.04"
+    validations:
+      required: true
   - type: dropdown
     id: firmware_mode
     attributes:

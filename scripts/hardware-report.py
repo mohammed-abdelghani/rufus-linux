@@ -36,6 +36,7 @@ FIELD_MAP = {
     "tester": "tester",
     "version": "rufus_version",
     "machine": "machine_model",
+    "package": "package",
     "firmware_mode": "firmware",
     "secure_boot": "secure_boot_note",
     "usb_device": "usb_device",
