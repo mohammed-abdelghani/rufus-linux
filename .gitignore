@@ -30,3 +30,4 @@ signed/
 verify/
 __pycache__/
 *.pyc
+result.json
