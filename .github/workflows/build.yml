@@ -1,0 +1,579 @@
+name: Build packages
+
+# Reusable build matrix: produces every binary package artifact as a
+# workflow artifact named `dist-<slug>`. Called by release.yml (which then
+# packages the secondary formats, checksums and publishes) and by ci.yml
+# (PR smoke gate). Nothing here touches a release.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "git ref to build"
+        required: false
+        type: string
+        default: ""
+      include_experimental:
+        description: "include riscv64/ppc64le experimental targets"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  MAINTAINER: "Mohammed Abdelghani <353394032+mohammed-abdelghani@users.noreply.github.com>"
+  HOMEPAGE: "https://github.com/mohammed-abdelghani/rufus-linux"
+  GLIBC_FLOOR: "2.17"
+
+jobs:
+  build:
+    name: ${{ matrix.slug }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---- glibc targets (GUI builds, .tar.gz + .deb + .rpm) ----
+          - slug: x86_64-gnu
+            kind: gnu
+            target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            rpm_arch: x86_64
+            asset_arch: x86_64
+            lib_triplet: x86_64-linux-gnu
+            cross_pkg: gcc
+            cross_ld: gcc
+          - slug: i686-gnu
+            kind: gnu
+            target: i686-unknown-linux-gnu
+            deb_arch: i386
+            rpm_arch: i686
+            asset_arch: i686
+            lib_triplet: i386-linux-gnu
+            cross_pkg: gcc-multilib
+            cross_ld: gcc
+            foreign_arch: i386
+            extra_apt_arch: i386
+          - slug: aarch64-gnu
+            kind: gnu
+            target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            rpm_arch: aarch64
+            asset_arch: aarch64
+            lib_triplet: aarch64-linux-gnu
+            cross_pkg: gcc-aarch64-linux-gnu
+            cross_ld: aarch64-linux-gnu-gcc
+            foreign_arch: arm64
+          - slug: armv7-gnu
+            kind: gnu
+            target: armv7-unknown-linux-gnueabihf
+            deb_arch: armhf
+            rpm_arch: armv7hl
+            asset_arch: armv7
+            lib_triplet: arm-linux-gnueabihf
+            cross_pkg: gcc-arm-linux-gnueabihf
+            cross_ld: arm-linux-gnueabihf-gcc
+            foreign_arch: armhf
+          # ---- experimental glibc targets (tarball + deb + rpm, untested) ----
+          - slug: riscv64-gnu
+            kind: gnu
+            experimental: true
+            target: riscv64gc-unknown-linux-gnu
+            deb_arch: riscv64
+            rpm_arch: riscv64
+            asset_arch: riscv64
+            lib_triplet: riscv64-linux-gnu
+            cross_pkg: gcc-riscv64-linux-gnu
+            cross_ld: riscv64-linux-gnu-gcc
+            foreign_arch: riscv64
+          - slug: ppc64le-gnu
+            kind: gnu
+            experimental: true
+            target: powerpc64le-unknown-linux-gnu
+            deb_arch: ppc64el
+            rpm_arch: ppc64le
+            asset_arch: ppc64le
+            lib_triplet: powerpc64le-linux-gnu
+            cross_pkg: gcc-powerpc64le-linux-gnu
+            cross_ld: powerpc64le-linux-gnu-gcc
+            foreign_arch: ppc64el
+          # ---- static musl targets (CLI-only, .tar.gz) ----
+          - slug: x86_64-musl
+            kind: musl
+            target: x86_64-unknown-linux-musl
+            asset_arch: x86_64-musl
+          - slug: i686-musl
+            kind: musl
+            target: i686-unknown-linux-musl
+            asset_arch: i686-musl
+          - slug: aarch64-musl
+            kind: musl
+            target: aarch64-unknown-linux-musl
+            asset_arch: aarch64-musl
+          - slug: armv7-musl
+            kind: musl
+            target: armv7-unknown-linux-musleabihf
+            asset_arch: armv7-musl
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install toolchain and libraries
+        if: matrix.kind == 'gnu'
+        run: |
+          set -euxo pipefail
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-gnu)
+              sudo apt-get update -qq
+              sudo apt-get install -qq -y libx11-dev libx11-xcb-dev ruby rpm
+              ;;
+            *)
+              # 1) cross toolchain from the base repos, BEFORE any foreign-arch
+              #    index exists — glibc pins co-installed architectures to the
+              #    exact same version, and the runner's libc is usually patched
+              #    beyond what archive/ports carry, so a foreign libc candidate
+              #    in the solver would force a downgrade of the runner's libc
+              #    (ruby + rpm are for fpm packaging later, also before the
+              #    foreign index exists for the same reason)
+              sudo apt-get update -qq
+              sudo apt-get install -qq -y "${{ matrix.cross_pkg }}" ruby rpm
+
+              # 2) fetch foreign-arch indexes, then download (never install)
+              #    the X11 stack into a link-time sysroot
+              extra="${{ matrix.extra_apt_arch || '' }}"
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                if grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+                  sudo sed -i "s/^Architectures:.*/Architectures: amd64 $extra/" /etc/apt/sources.list.d/ubuntu.sources
+                else
+                  sudo sed -i "s/^Types: deb$/Types: deb\nArchitectures: amd64 $extra/" /etc/apt/sources.list.d/ubuntu.sources
+                fi
+              elif [ -f /etc/apt/sources.list ]; then
+                sudo sed -i "s/^deb /deb [arch=amd64 $extra] /" /etc/apt/sources.list
+              fi
+
+              if [ "${{ matrix.foreign_arch }}" != "i386" ]; then
+                # arm64 / armhf / riscv64 / ppc64el package indexes live on
+                # ports.ubuntu.com
+                codename="$(. /etc/os-release && echo "$UBUNTU_CODENAME")"
+                echo "deb [arch=${{ matrix.foreign_arch }}] http://ports.ubuntu.com/ubuntu-ports ${codename} main universe" \
+                  | sudo tee /etc/apt/sources.list.d/ports.list
+              fi
+
+              sudo dpkg --add-architecture "${{ matrix.foreign_arch }}"
+              sudo apt-get update -qq
+
+              SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
+              mkdir -p "$SYSROOT"
+              cd "$SYSROOT"
+              for p in libx11-dev libx11-6 libx11-xcb-dev libx11-xcb1 \
+                       libxcb1-dev libxcb1 libxau-dev libxau6 \
+                       libxdmcp-dev libxdmcp6; do
+                apt-get download "${p}:${{ matrix.foreign_arch }}"
+              done
+              # arch-independent proto packages x11.pc pulls in
+              apt-get download x11proto-dev libpthread-stubs0-dev
+              for d in ./*.deb; do dpkg -x "$d" "$SYSROOT"; done
+              ls "$SYSROOT/usr/include/X11" "$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
+              ;;
+          esac
+
+      - name: Install Zig and cargo-zigbuild
+        run: |
+          set -euxo pipefail
+          # Pinned zig + cargo-zigbuild: zig ships its own glibc ABI stubs, so
+          # the glibc version a binary requires becomes a build choice instead
+          # of whatever the runner's glibc happens to be. Musl targets get a
+          # fully static binary (no libc dependency at all).
+          ZIG_VERSION="0.17.1"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/zig.tar.xz -C "$HOME"
+          echo "$HOME/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
+
+      - name: Build
+        run: |
+          set -euxo pipefail
+          # cargo-zigbuild links through `zig cc`; the `.${GLIBC_FLOOR}` target
+          # suffix caps the required glibc at GLIBC_FLOOR no matter how new the
+          # runner's glibc is. An explicit linker would opt out of zig, so only
+          # -L search paths are exported per-target.
+          case "${{ matrix.kind }}" in
+            gnu)
+              # zig cc does not search host linker paths; the X11 runtime
+              # libraries are linked dynamically from the system multiarch dir.
+              if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+                LIBDIR="/usr/lib/x86_64-linux-gnu"
+              else
+                SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
+                LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
+              fi
+              TARGET_UPPER="$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')"
+              export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-L $LIBDIR"
+
+              # only the cross targets use the downloaded-libs sysroot; the
+              # native build must keep the system pkg-config search paths
+              if [ "${{ matrix.target }}" != "x86_64-unknown-linux-gnu" ]; then
+                export PKG_CONFIG_ALLOW_CROSS=1
+                SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
+                export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
+                export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}/pkgconfig:$SYSROOT/usr/share/pkgconfig"
+              fi
+
+              cargo zigbuild --release --locked --target "${{ matrix.target }}.${GLIBC_FLOOR}"
+
+              BIN="target/${{ matrix.target }}/release/rufus-linux"
+              # The runner's crt and X11 objects carry x86-64-v3 ISA notes that
+              # propagate into the binary; our own code is baseline (rustc
+              # default codegen), so dropping the note keeps the binary
+              # runnable on pre-v3 CPUs. 32-bit x86 has no ISA notes.
+              objcopy --remove-section .note.gnu.property "$BIN" 2>/dev/null || true
+
+              # Guard the declared floor: fail the build if the binary ends up
+              # requiring a newer glibc than the packages advertise.
+              MAX_GLIBC="$(readelf -W -V "$BIN" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/.*GLIBC_//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+              if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
+                echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is ${GLIBC_FLOOR}" >&2
+                exit 1
+              fi
+              echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
+              ;;
+            musl)
+              # CLI-only static build: the GUI's X11 backend (softbuffer ->
+              # tiny-xlib) needs libX11 dynamically, so --no-default-features
+              # ships a fully static CLI binary for musl systems (Alpine etc.)
+              cargo zigbuild --release --locked --no-default-features \
+                --target "${{ matrix.target }}"
+              BIN="target/${{ matrix.target }}/release/rufus-linux"
+              # prove it is really static: no interpreter, no NEEDED entries
+              if readelf -lW "$BIN" | grep -q INTERP; then
+                echo "error: $BIN is not static" >&2
+                exit 1
+              fi
+              if readelf -d "$BIN" 2>/dev/null | grep -q NEEDED; then
+                echo "error: $BIN has dynamic dependencies" >&2
+                exit 1
+              fi
+              echo "musl build is fully static"
+              ;;
+          esac
+
+      - name: Package tarball, deb and rpm
+        if: matrix.kind == 'gnu'
+        env:
+          ASSET_ARCH: ${{ matrix.asset_arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+          EXPERIMENTAL: ${{ matrix.experimental || false }}
+        run: |
+          set -euxo pipefail
+          # version comes from Cargo.toml (single source of truth); the tag is
+          # only the asset-name prefix. In CI/artifact mode there is no tag —
+          # read the version straight from the manifest.
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          TAG="v${VERSION}"
+          BIN="target/${{ matrix.target }}/release/rufus-linux"
+
+          # generic tarball (binary + license + readme; portable/dev use)
+          mkdir -p "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}"
+          cp "$BIN" "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/rufus-linux"
+          cp LICENSE README.md "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/"
+          tar -C dist/tar -czf "dist/rufus-linux-${TAG}-${ASSET_ARCH}.tar.gz" "rufus-linux-${TAG}-${ASSET_ARCH}"
+
+          # staging tree for deb/rpm
+          mkdir -p dist/stage/usr/bin dist/stage/usr/share/licenses/rufus-linux dist/stage/usr/share/doc/rufus-linux
+          cp "$BIN" dist/stage/usr/bin/rufus-linux
+          cp LICENSE dist/stage/usr/share/licenses/rufus-linux/LICENSE
+          cp LICENSE dist/stage/usr/share/doc/rufus-linux/copyright
+
+          # desktop integration: menu launcher, icon and AppStream metadata
+          mkdir -p dist/stage/usr/share/applications \
+                   dist/stage/usr/share/icons/hicolor/64x64/apps \
+                   dist/stage/usr/share/metainfo
+          cp packaging/io.github.mohammed-abdelghani.rufus-linux.desktop dist/stage/usr/share/applications/
+          cp packaging/rufus-linux.png dist/stage/usr/share/icons/hicolor/64x64/apps/rufus-linux.png
+          cp packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml dist/stage/usr/share/metainfo/
+
+          # fpm builds both deb and rpm from the same staging tree
+          # (ruby and rpm were installed in the toolchain step)
+          sudo gem install fpm --no-document
+
+          fpm -s dir -t deb \
+            -n rufus-linux -v "$VERSION" --iteration 5 \
+            -a "$DEB_ARCH" \
+            --license "GPL-3.0-only" \
+            --maintainer "$MAINTAINER" \
+            --url "$HOMEPAGE" \
+            --description "Rufus-compatible bootable USB creator for Linux" \
+            --depends "libc6 (>= ${GLIBC_FLOOR})" \
+            --depends libx11-6 \
+            --depends libx11-xcb1 \
+            --depends libxcb1 \
+            --deb-recommends wimtools \
+            --deb-recommends ntfs-3g \
+            --deb-recommends exfatprogs \
+            --deb-recommends curl \
+            --deb-recommends fonts-dejavu-core \
+            --deb-recommends fonts-liberation \
+            --deb-suggests zenity \
+            -C dist/stage usr
+
+          fpm -s dir -t rpm \
+            -n rufus-linux -v "$VERSION" --iteration 5 \
+            -a "$RPM_ARCH" --rpm-os linux \
+            --license "GPLv3+" \
+            --maintainer "$MAINTAINER" \
+            --url "$HOMEPAGE" \
+            --description "Rufus-compatible bootable USB creator for Linux" \
+            --depends "glibc >= ${GLIBC_FLOOR}" \
+            --depends libX11 \
+            --depends libxcb \
+            --depends libX11-xcb \
+            --rpm-tag 'Recommends: dejavu-sans-fonts' \
+            --rpm-tag 'Recommends: liberation-fonts' \
+            -C dist/stage usr
+
+          # fpm writes to the current directory; collect everything into dist/
+          mv -f ./*.deb ./*.rpm dist/ 2>/dev/null || true
+
+          # integrity: everything must land under /usr, never doubled or
+          # prefixed with the staging path (guard against fpm mapping quirks)
+          dpkg-deb -c dist/*.deb > /tmp/deb-files.txt 2>/dev/null || true
+          rpm -qlp dist/*.rpm > /tmp/rpm-files.txt 2>/dev/null || true
+          if ls dist/*.deb >/dev/null 2>&1; then
+            grep -q './usr/bin/rufus-linux' /tmp/deb-files.txt
+            ! grep -qE 'dist/stage|bin/bin|share/share' /tmp/deb-files.txt
+          fi
+          if ls dist/*.rpm >/dev/null 2>&1; then
+            grep -q '^/usr/bin/rufus-linux' /tmp/rpm-files.txt
+            ! grep -qE 'dist/stage|bin/bin|share/share' /tmp/rpm-files.txt
+          fi
+          ls -la dist/
+
+      - name: Package musl tarball
+        if: matrix.kind == 'musl'
+        run: |
+          set -euxo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          TAG="v${VERSION}"
+          BIN="target/${{ matrix.target }}/release/rufus-linux"
+
+          mkdir -p "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}"
+          cp "$BIN" "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}/rufus-linux"
+          cp LICENSE README.md "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}/"
+          tar -C dist/tar -czf "dist/rufus-linux-${TAG}-${{ matrix.asset_arch }}.tar.gz" \
+            "rufus-linux-${TAG}-${{ matrix.asset_arch }}"
+          ls -la dist/tar/
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.slug }}
+          path: dist/
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # Secondary package formats. Each job pulls the already-built binary
+  # out of the primary dist-* artifact (never rebuilds) and wraps it in
+  # the target format inside the matching container image.
+  # ------------------------------------------------------------------
+
+  # Arch Linux .pkg.tar.zst (x86_64, GUI/glibc build) via makepkg in an
+  # archlinux container. packaging/aur/PKGBUILD is the source-build
+  # variant for AUR; this prebuilt variant is generated inline.
+  arch-pkg:
+    name: arch pkg.tar.zst
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-x86_64-gnu
+          path: dl
+
+      - name: Stage prebuilt package sources
+        run: |
+          set -euxo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p archpkg/usr/bin archpkg/usr/share/applications \
+                   archpkg/usr/share/icons/hicolor/64x64/apps \
+                   archpkg/usr/share/metainfo archpkg/usr/share/licenses/rufus-linux
+          tar -xzf dl/rufus-linux-v${VERSION}-x86_64.tar.gz -C /tmp
+          install -m755 "/tmp/rufus-linux-v${VERSION}-x86_64/rufus-linux" archpkg/usr/bin/rufus-linux
+          install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.desktop \
+            archpkg/usr/share/applications/
+          install -m644 packaging/rufus-linux.png \
+            archpkg/usr/share/icons/hicolor/64x64/apps/rufus-linux.png
+          install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml \
+            archpkg/usr/share/metainfo/
+          install -m644 LICENSE archpkg/usr/share/licenses/rufus-linux/LICENSE
+          cat > archpkg/PKGBUILD <<EOF
+          pkgname=rufus-linux
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="Rufus-compatible bootable USB creator for Linux"
+          arch=('x86_64')
+          url="${HOMEPAGE}"
+          license=('GPL-3.0-only')
+          depends=('glibc>=2.17' 'libx11' 'libxcb' 'libx11-xcb')
+          optdepends=('wimtools: WIM image support' 'ntfs-3g: NTFS write support' 'exfatprogs: exFAT support' 'curl: image downloads' 'zenity: GUI dialogs' 'ttf-dejavu' 'ttf-liberation')
+          source=()
+          package() {
+            cp -a usr "\$pkgdir/"
+          }
+          EOF
+
+      - name: makepkg in archlinux container
+        run: |
+          set -euxo pipefail
+          docker run --rm -v "$PWD/archpkg:/work" -w /work archlinux:latest \
+            bash -c "pacman -Syu --noconfirm --needed base-devel >/dev/null && makepkg -f --noconfirm"
+          ls -la archpkg/*.pkg.tar.zst
+
+      - name: Upload dist-archpkg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-archpkg
+          path: archpkg/*.pkg.tar.zst
+          if-no-files-found: error
+
+  # Alpine .apk (x86_64) built with abuild in an alpine container. The
+  # package ships the static musl CLI binary — the GUI cannot be
+  # statically linked (softbuffer -> tiny-xlib needs libX11), so the
+  # apk is honestly CLI-only, same as the musl tarballs.
+  apk-pkg:
+    name: alpine apk
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-x86_64-musl
+          path: dl
+
+      - name: Stage APKBUILD + binary
+        run: |
+          set -euxo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p apkbuild
+          tar -xzf dl/rufus-linux-v${VERSION}-x86_64-musl.tar.gz -C /tmp
+          install -m755 "/tmp/rufus-linux-v${VERSION}-x86_64-musl/rufus-linux" apkbuild/rufus-linux
+          sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/alpine/APKBUILD > apkbuild/APKBUILD
+          # prebuilt variant: ship the binary instead of building from source
+          cat > apkbuild/APKBUILD <<EOF
+          pkgname=rufus-linux
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="Rufus-compatible bootable USB creator for Linux (static CLI build)"
+          url="${HOMEPAGE}"
+          arch="x86_64"
+          license="GPL-3.0-only"
+          # fully static musl binary: no library deps at all
+          source="rufus-linux"
+          sha512sums="SKIP"
+          package() {
+            install -Dm755 rufus-linux "\$pkgdir/usr/bin/rufus-linux"
+            install -Dm644 "$PWD/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE" 2>/dev/null || true
+          }
+          EOF
+
+      - name: abuild in alpine container
+        run: |
+          set -euxo pipefail
+          docker run --rm -v "$PWD/apkbuild:/work" -w /work alpine:3.21 \
+            sh -c "apk add --no-cache abuild >/dev/null && abuild-keygen -a >/dev/null 2>&1; abuild -r"
+          ls -la apkbuild/*.apk
+
+      - name: Upload dist-apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-apk
+          path: apkbuild/*.apk
+          if-no-files-found: error
+
+  # AppImage (x86_64 + aarch64) from the glibc GUI binaries. Built
+  # manually with the pinned type2-runtime + mksquashfs — no
+  # appimagetool, so the runtime bytes are hash-pinned.
+  appimage:
+    name: appimage x86_64+aarch64
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-x86_64-gnu
+          path: dl-x64
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-aarch64-gnu
+          path: dl-arm64
+          merge-multiple: true
+
+      - name: Install squashfs-tools
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y squashfs-tools xz-utils
+
+      - name: Fetch pinned type2-runtime
+        run: |
+          set -euxo pipefail
+          mkdir -p runtime
+          curl -fsSL -o runtime/runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          curl -fsSL -o runtime/runtime-aarch64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  runtime/runtime-x86_64" | sha256sum -c -
+          echo "9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900  runtime/runtime-aarch64" | sha256sum -c -
+
+      - name: Build AppDirs and images
+        run: |
+          set -euxo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p dist-appimage
+          for spec in "x86_64:dl-x64" "aarch64:dl-arm64"; do
+            ARCH="${spec%%:*}"; DL="${spec##*:}"
+            APPDIR="appdir-$ARCH"
+            rm -rf "$APPDIR" "$APPDIR.sqfs" "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"
+            mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+                     "$APPDIR/usr/share/icons/hicolor/64x64/apps" \
+                     "$APPDIR/usr/share/metainfo"
+            tar -xzf "$DL/rufus-linux-v${VERSION}-${ARCH}.tar.gz" -C /tmp
+            install -m755 "/tmp/rufus-linux-v${VERSION}-${ARCH}/rufus-linux" "$APPDIR/usr/bin/rufus-linux"
+            install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.desktop "$APPDIR/rufus-linux.desktop"
+            install -m644 packaging/rufus-linux.png "$APPDIR/rufus-linux.png"
+            ln -sf rufus-linux.png "$APPDIR/.DirIcon"
+            install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.desktop "$APPDIR/usr/share/applications/"
+            install -m644 packaging/rufus-linux.png "$APPDIR/usr/share/icons/hicolor/64x64/apps/rufus-linux.png"
+            install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml "$APPDIR/usr/share/metainfo/"
+            install -m644 LICENSE "$APPDIR/LICENSE"
+            install -m755 packaging/appimage/AppRun "$APPDIR/AppRun"
+            # type2: runtime + squashfs, root-owned, reproducible-ish flags
+            mksquashfs "$APPDIR" "$APPDIR.sqfs" -root-owned -noappend -all-root \
+              -comp xz -b 1M -no-xattrs -no-progress
+            RT="runtime/runtime-${ARCH}"
+            cat "$RT" "$APPDIR.sqfs" > "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"
+            chmod +x "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"
+          done
+          ls -la dist-appimage/
+
+      - name: Upload dist-appimage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-appimage
+          path: dist-appimage/
+          if-no-files-found: error

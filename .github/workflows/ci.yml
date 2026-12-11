@@ -43,6 +43,9 @@ jobs:
       - name: Check documentation
         run: ./scripts/check-docs.sh
 
+      - name: Check version consistency
+        run: ./scripts/check-version.sh
+
       # the e2e harness is a separate crate (xtask/) — keep it clean too
       - name: xtask formatting
         run: cargo fmt --check --manifest-path xtask/Cargo.toml
@@ -94,6 +97,26 @@ jobs:
             exit 1
           fi
           echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
+
+  # PR gate: build every package format and run the smoke subset of the
+  # per-package tests against the exact artifacts. Full matrix + QEMU +
+  # canaries run at release time via release.yml.
+  packages:
+    uses: ./.github/workflows/build.yml
+    with:
+      include_experimental: false
+    permissions:
+      contents: read
+
+  package-tests:
+    needs: packages
+    uses: ./.github/workflows/package-tests.yml
+    with:
+      source: artifacts
+      subset: smoke
+    permissions:
+      contents: read
+      actions: read
 
   audit:
     runs-on: ubuntu-latest
