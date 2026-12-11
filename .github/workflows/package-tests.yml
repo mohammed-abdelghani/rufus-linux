@@ -155,7 +155,9 @@ jobs:
           RESULT_JSON: /work/results/${{ matrix.id }}.json
           DISTRO_ID: ${{ matrix.distro }}
           ARCH_LABEL: ${{ matrix.arch }}
-          ENV_LABEL: "Container"
+          # arm/arm64 images run through qemu-user binfmt on the amd64
+          # runner — label them honestly as emulated, not plain containers
+          ENV_LABEL: ${{ matrix.qemu && 'Emulated (QEMU user-mode)' || 'Container' }}
           PKG_NAME: ${{ matrix.pkg }}
         run: |
           set -o pipefail
