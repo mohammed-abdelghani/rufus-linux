@@ -17,7 +17,7 @@ pkgdesc="Rufus-compatible bootable USB creator for Linux"
 arch=('x86_64' 'aarch64' 'armv7h')
 url="https://github.com/mohammed-abdelghani/rufus-linux"
 license=('GPL-3.0-only')
-depends=('glibc' 'libx11' 'libxcb' 'libx11-xcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon')
+depends=('glibc' 'libx11' 'libxcb' 'libx11-xcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11')
 optdepends=(
     'wimtools: Windows image (install.wim) splitting for Windows To Go'
     'ntfs-3g: NTFS read/write support'

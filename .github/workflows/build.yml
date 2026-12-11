@@ -323,6 +323,7 @@ jobs:
             --depends libxxf86vm1 \
             --depends libxinerama1 \
             --depends libxkbcommon0 \
+            --depends libxkbcommon-x11-0 \
             --deb-recommends wimtools \
             --deb-recommends ntfs-3g \
             --deb-recommends exfatprogs \
@@ -351,6 +352,7 @@ jobs:
             --depends libXxf86vm \
             --depends libXinerama \
             --depends libxkbcommon \
+            --depends libxkbcommon-x11 \
             --rpm-tag 'Recommends: dejavu-sans-fonts' \
             --rpm-tag 'Recommends: liberation-fonts' \
             -C dist/stage usr
@@ -439,7 +441,7 @@ jobs:
           arch=('x86_64')
           url="${HOMEPAGE}"
           license=('GPL-3.0-only')
-          depends=('glibc>=2.17' 'libx11' 'libxcb' 'libx11-xcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon')
+          depends=('glibc>=2.17' 'libx11' 'libxcb' 'libx11-xcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11')
           optdepends=('wimtools: WIM image support' 'ntfs-3g: NTFS write support' 'exfatprogs: exFAT support' 'curl: image downloads' 'zenity: GUI dialogs' 'ttf-dejavu' 'ttf-liberation')
           source=()
           package() {
