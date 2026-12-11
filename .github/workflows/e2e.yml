@@ -46,7 +46,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Called workflows inherit the CALLER's github.workflow; prefix so this
+  # group can never collide with a calling workflow's own group.
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

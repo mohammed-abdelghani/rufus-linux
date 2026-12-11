@@ -46,7 +46,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Called workflows inherit the CALLER's github.workflow, so a plain
+  # "${{ github.workflow }}-${{ github.ref }}" group collides with ci.yml's
+  # own group and deadlocks the run. Prefix keeps groups unique per file.
+  group: pkgtests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
