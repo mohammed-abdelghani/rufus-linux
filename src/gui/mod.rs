@@ -1159,6 +1159,7 @@ impl App {
     /// cancelled once and the app exits when it reports Done
     /// (see the WorkerMsg::Done handling in pump_worker).
     fn request_exit(&mut self) {
+        tracing::debug!(running = self.ui.running, "request_exit");
         if self.ui.running {
             if !self.exit_pending {
                 self.exit_pending = true;
@@ -1174,6 +1175,7 @@ impl App {
         }
         self.save_settings();
         self.save_persistent_log();
+        tracing::debug!("request_exit: exiting");
         std::process::exit(0);
     }
 
@@ -2109,6 +2111,7 @@ impl ApplicationHandler for App {
                 // FIX(exit): route through request_exit so a running write is
                 // cancelled (and the app exits on Done) instead of being
                 // killed instantly with the device half-written
+                tracing::debug!("WindowEvent::CloseRequested");
                 self.request_exit();
             }
             WindowEvent::CursorMoved { position, .. } => {

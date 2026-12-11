@@ -441,7 +441,9 @@ jobs:
           arch=('x86_64')
           url="${HOMEPAGE}"
           license=('GPL-3.0-only')
-          depends=('glibc>=2.17' 'libx11' 'libxcb' 'libx11-xcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11')
+          # NOTE: no 'libx11-xcb' — Arch ships libX11-xcb.so.1 inside libx11
+          # (unlike Debian's separate libx11-xcb1 package).
+          depends=('glibc>=2.17' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11')
           optdepends=('wimtools: WIM image support' 'ntfs-3g: NTFS write support' 'exfatprogs: exFAT support' 'curl: image downloads' 'zenity: GUI dialogs' 'ttf-dejavu' 'ttf-liberation')
           source=()
           package() {
@@ -591,9 +593,11 @@ jobs:
             install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml "$APPDIR/usr/share/metainfo/"
             install -m644 LICENSE "$APPDIR/LICENSE"
             install -m755 packaging/appimage/AppRun "$APPDIR/AppRun"
-            # type2: runtime + squashfs, root-owned, reproducible-ish flags
+            # type2: runtime + squashfs, root-owned, reproducible-ish flags.
+            # The type2-runtime's built-in extractor only decompresses
+            # zlib/zstd — xz images fail with "supports only zlib, zstd".
             mksquashfs "$APPDIR" "$APPDIR.sqfs" -root-owned -noappend -all-root \
-              -comp xz -b 1M -no-xattrs -no-progress
+              -comp zstd -b 1M -no-xattrs -no-progress
             RT="runtime/runtime-${ARCH}"
             cat "$RT" "$APPDIR.sqfs" > "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"
             chmod +x "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"

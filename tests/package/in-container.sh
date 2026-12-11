@@ -357,21 +357,27 @@ if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
         Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 &
         XPID=$!
         sleep 1
-        DISPLAY=:77 timeout 30 "$GUIBIN" >"$LOGF" 2>&1 &
+        RUST_LOG=debug DISPLAY=:77 timeout 30 "$GUIBIN" >"$LOGF" 2>&1 &
         APID=$!
         sleep 10
         WID="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
         WRC=na
+        WPID=na
         if [ -n "$WID" ]; then
+            WPID="$(DISPLAY=:77 xdotool getwindowpid "$WID" 2>/dev/null || echo na)"
             DISPLAY=:77 xdotool windowclose "$WID" >/dev/null 2>&1; WRC=$?
         fi
         wait $APID; GRC=$?
         kill $XPID 2>/dev/null; wait $XPID 2>/dev/null || true
         GUI_TAIL="$(tail -3 "$LOGF" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+        # keep the full GUI log with the uploaded results for post-mortems
+        RDIR="$(dirname "$RESULT_JSON")"
+        mkdir -p "$RDIR" 2>/dev/null || true
+        cp "$LOGF" "$RDIR/gui-$PKG_NAME.log" 2>/dev/null || true
         if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
             # 124 = still running at timeout -> we failed to close it: FAIL
             [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
-                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wclose_rc=$WRC) log: $GUI_TAIL"
+                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wpid=$WPID wclose_rc=$WRC) log: $GUI_TAIL"
         else
             fail "gui-smoke" "exit rc=$GRC wclose_rc=$WRC: $GUI_TAIL"
         fi
@@ -393,6 +399,12 @@ case "$PKG_KIND" in
     deb|rpm|apk|pkg.tar.zst)
         for d in /usr/share/applications /usr/share/icons /usr/share/metainfo /usr/share/licenses /usr/share/doc; do
             for f in $(find "$d" -name '*rufus*' 2>/dev/null); do
+                # rpm does not own the directories it creates, so an EMPTY
+                # leftover dir (e.g. licenses/rufus-linux/) is normal
+                # package-manager behaviour; files or non-empty dirs are not
+                if [ -d "$f" ] && [ -z "$(ls -A "$f" 2>/dev/null)" ]; then
+                    continue
+                fi
                 LEFTOVER=1; LEFTOVER_PATHS="$LEFTOVER_PATHS $f"
             done
         done ;;
