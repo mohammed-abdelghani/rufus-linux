@@ -94,7 +94,51 @@ cargo build --locked --release
 
 Expected result: the command prints the package name and version.
 
-Prebuilt release packages are produced by the release workflow as tarballs, Debian packages, and RPM packages for the supported Linux targets. See [Building and running](docs/03-building-and-running.md).
+Prebuilt release packages are attached to each
+[GitHub release](https://github.com/mohammed-abdelghani/rufus-linux/releases):
+
+| Format | Distros / use | Architectures |
+|---|---|---|
+| `.tar.gz` (glibc) | any glibc >= 2.17 distro | x86_64, i686, aarch64, armv7 |
+| `.tar.gz` (musl, static) | Alpine and other musl systems — **CLI only** | x86_64, i686, aarch64, armv7 |
+| `.deb` | Debian, Ubuntu, derivatives | amd64, i386, arm64, armhf (+ experimental riscv64, ppc64el) |
+| `.rpm` | Fedora, RHEL, openSUSE | x86_64, i686, aarch64, armv7hl (+ experimental riscv64, ppc64le) |
+| `.pkg.tar.zst` | Arch Linux (`pacman -U`) | x86_64 |
+| `.apk` | Alpine (`apk add --allow-untrusted`) — **CLI only** | x86_64 |
+| `.AppImage` | any distro with FUSE — GUI; see note below | x86_64, aarch64 |
+
+```sh
+# examples
+sudo apt install ./rufus-linux_0.3.0-5_amd64.deb
+sudo dnf install ./rufus-linux-0.3.0-5.x86_64.rpm
+sudo pacman -U ./rufus-linux-0.3.0-1-x86_64.pkg.tar.zst
+sudo apk add --allow-untrusted ./rufus-linux-0.3.0-r1.apk
+./rufus-linux-v0.3.0-x86_64.AppImage     # chmod +x first
+```
+
+Every package is installed and exercised inside a clean container of
+its target distro before the release is published — the generated,
+per-run results are in
+[Package test results](docs/PACKAGE-TEST-RESULTS.md). "Supported"
+above means the package passed that matrix; experimental arches are
+labeled as such. Build and test details:
+[Packaging](docs/PACKAGING.md).
+
+**Verify your download** — every release ships `SHA256SUMS.txt` and
+`SHA512SUMS.txt` plus a cosign-signed checksum bundle:
+
+```sh
+sha256sum -c SHA256SUMS.txt
+cosign verify-blob --bundle SHA256SUMS.txt.bundle SHA256SUMS.txt
+```
+
+### AppImage note
+
+The AppImage runs the GUI for inspection commands, but writes through
+`pkexec` require the packaged install path (`/usr/bin/rufus-linux`);
+use the deb/rpm/pkg/apk or tarball for write operations. Flatpak and
+Snap are intentionally not shipped — their sandboxes cannot reach raw
+block devices or the polkit exec action (see docs/PACKAGING.md).
 
 ### Run
 
@@ -208,6 +252,8 @@ rufus-linux writes partition tables, formats filesystems, flashes raw images, an
 | [Testing](docs/TESTING.md) | how to run the unit and e2e suites, read reports, add scenarios |
 | [Safety and trust](docs/SAFETY.md) | verified safety guarantees, privilege model, known gaps |
 | [Test results](docs/TEST-RESULTS.md) | generated emulated results and submitted hardware reports |
+| [Packaging](docs/PACKAGING.md) | package formats, how they are built, per-package tests, verification |
+| [Package test results](docs/PACKAGE-TEST-RESULTS.md) | generated per-package install/test matrix |
 | [Third-party assets and their provenance](ASSETS.md) | bundled asset sources and licenses |
 | [Changelog](CHANGELOG.md) | release history |
 | [Contributing](CONTRIBUTING.md) | contribution rules |

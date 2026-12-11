@@ -5,9 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - Unreleased
 
 ### Added
+
+- New package formats: static musl tarballs (x86_64, i686, aarch64,
+  armv7) for Alpine and other musl systems; Arch Linux `.pkg.tar.zst`
+  plus an AUR-ready source PKGBUILD in `packaging/aur/`; Alpine `.apk`
+  via `packaging/alpine/APKBUILD`; AppImage (x86_64, aarch64) built
+  with a hash-pinned type2-runtime.
+- Experimental architectures: riscv64 and ppc64le glibc builds
+  (tarball + deb + rpm), labeled experimental until their package
+  tests pass.
+- Per-package test pipeline (`.github/workflows/package-tests.yml` +
+  `tests/package/`): every release artifact is installed and exercised
+  inside a clean container of its target distro — native package
+  manager install, file layout, `--version`/`--help`/`ldd` (static
+  check for musl), `list`/`iso-info`/write-to-loop+`fsck.vfat` smoke,
+  Xvfb GUI smoke, missing-helper errors, uninstall cleanliness, and
+  deb/rpm upgrades from the previous release. A QEMU system job tests
+  the `pkexec helper-write` path on a real (emulated) distro, and
+  canary jobs prove the harness fails on corrupted packages.
+- SHA-256 **and** SHA-512 checksum manifests for every release asset,
+  a cosign keyless signature over `SHA256SUMS.txt`, and SLSA build
+  provenance attestations for all assets.
+- `gui` cargo feature: GUI dependencies are optional so musl builds
+  produce a fully static CLI binary (`--no-default-features`). The GUI
+  cannot be statically linked (softbuffer -> tiny-xlib -> libX11), so
+  musl/apk packages are honestly CLI-only.
+- `scripts/check-version.sh` fails the build if Cargo.toml, PKGBUILD,
+  APKBUILD and metainfo versions disagree.
+
+### Changed
+
+- The release workflow now builds all formats via the reusable
+  `build.yml`, uploads a draft release, verifies SHA-256/SHA-512
+  checksums, runs the per-package matrix and the full e2e suite
+  against the draft's exact artifacts, and only then publishes. Any
+  gate failure leaves the release as a draft and opens a
+  `release-failure` issue.
+- PR CI now runs the package smoke subset against the built artifacts.
+- Hardware-test-report issue template, JSON schema and converter gained
+  a "package format and distro" field.
+
+### Docs
+
+- docs/PACKAGING.md: formats, build pipeline, per-package tests,
+  checksum/signature verification, reproducibility notes.
+- docs/PACKAGE-TEST-RESULTS.md: generated per-package test matrix.
+- README install section rewritten per package format with checksum
+  and attestation verification instructions.
+- docs/SAFETY.md privilege section updated for the helper-write split.
+- docs/TESTING.md documents the per-package test layer.
+
+### Added (continued from the previous unreleased section)
 
 - `cargo xtask e2e`: an end-to-end suite that runs the real binary inside
   QEMU guests (host kernel + initramfs) against virtual USB/NVMe/virtio
