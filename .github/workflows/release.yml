@@ -8,322 +8,268 @@ on:
       tag:
         description: "Existing tag to build and publish assets for (e.g. v0.1.0)"
         required: true
+      subset:
+        description: "package-test subset"
+        required: false
+        default: "full"
+        type: choice
+        options: [full, smoke]
 
 permissions:
   contents: write
+  id-token: write   # cosign keyless signing + build provenance attestation
+  issues: write     # release-failure issue on gate failure
 
 env:
-  MAINTAINER: "Mohammed Abdelghani <353394032+mohammed-abdelghani@users.noreply.github.com>"
-  HOMEPAGE: "https://github.com/mohammed-abdelghani/rufus-linux"
-  GLIBC_FLOOR: "2.17"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  # All package builds (glibc x6, musl x4, pkg.tar.zst, apk, AppImage).
   build:
-    name: ${{ matrix.target }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # x86_64 (amd64) — native build
-          - target: x86_64-unknown-linux-gnu
-            deb_arch: amd64
-            rpm_arch: x86_64
-            asset_arch: x86_64
-            lib_triplet: x86_64-linux-gnu
-            cross_pkg: gcc
-            cross_ld: gcc
-          # i686 (32-bit x86) — host gcc in 32-bit mode, i386 libs in a sysroot
-          - target: i686-unknown-linux-gnu
-            deb_arch: i386
-            rpm_arch: i686
-            asset_arch: i686
-            lib_triplet: i386-linux-gnu
-            cross_pkg: gcc-multilib
-            cross_ld: gcc
-            foreign_arch: i386
-            extra_apt_arch: i386
-          # aarch64 (arm64) — cross gcc, runtime libs in a sysroot from ports.ubuntu.com
-          - target: aarch64-unknown-linux-gnu
-            deb_arch: arm64
-            rpm_arch: aarch64
-            asset_arch: aarch64
-            lib_triplet: aarch64-linux-gnu
-            cross_pkg: gcc-aarch64-linux-gnu
-            cross_ld: aarch64-linux-gnu-gcc
-            foreign_arch: arm64
-          # armv7 (armhf) — cross gcc, runtime libs in a sysroot from ports.ubuntu.com
-          - target: armv7-unknown-linux-gnueabihf
-            deb_arch: armhf
-            rpm_arch: armv7hl
-            asset_arch: armv7
-            lib_triplet: arm-linux-gnueabihf
-            cross_pkg: gcc-arm-linux-gnueabihf
-            cross_ld: arm-linux-gnueabihf-gcc
-            foreign_arch: armhf
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.event.inputs.tag || '' }}
+      include_experimental: true
+    permissions:
+      contents: read
 
+  # Pull every dist-* artifact into one flat release-assets/ tree and
+  # generate SHA256SUMS.txt + SHA512SUMS.txt over the FINAL files.
+  collect:
+    name: collect assets + checksums
+    runs-on: ubuntu-24.04
+    needs: build
+    outputs:
+      asset_count: ${{ steps.sum.outputs.count }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
         with:
-          targets: ${{ matrix.target }}
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
 
-      - name: Install toolchain and libraries
+      - name: Generate checksum manifests
+        id: sum
         run: |
           set -euxo pipefail
-          case "${{ matrix.target }}" in
-            x86_64-unknown-linux-gnu)
-              sudo apt-get update -qq
-              sudo apt-get install -qq -y libx11-dev libx11-xcb-dev ruby rpm
-              ;;
-            *)
-              # 1) cross toolchain from the base repos, BEFORE any foreign-arch
-              #    index exists — glibc pins co-installed architectures to the
-              #    exact same version, and the runner's libc is usually patched
-              #    beyond what archive/ports carry, so a foreign libc candidate
-              #    in the solver would force a downgrade of the runner's libc
-              #    (ruby + rpm are for fpm packaging later, also before the
-              #    foreign index exists for the same reason)
-              sudo apt-get update -qq
-              sudo apt-get install -qq -y "${{ matrix.cross_pkg }}" ruby rpm
+          cd release-assets
+          # drop empty dirs left by merged artifacts; only real files count
+          find . -type d -empty -delete
+          ls -la
+          COUNT="$(find . -type f | wc -l)"
+          [ "$COUNT" -gt 0 ]
+          # standard sha256sum -c format, sorted by filename
+          find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha512sum > SHA512SUMS.txt
+          # self-check: what we ship is what we verified
+          sha256sum -c SHA256SUMS.txt
+          sha512sum -c SHA512SUMS.txt
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS.txt
 
-              # 2) fetch foreign-arch indexes, then download (never install)
-              #    the X11 stack into a link-time sysroot
-              extra="${{ matrix.extra_apt_arch || '' }}"
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                if grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
-                  sudo sed -i "s/^Architectures:.*/Architectures: amd64 $extra/" /etc/apt/sources.list.d/ubuntu.sources
-                else
-                  sudo sed -i "s/^Types: deb$/Types: deb\nArchitectures: amd64 $extra/" /etc/apt/sources.list.d/ubuntu.sources
-                fi
-              elif [ -f /etc/apt/sources.list ]; then
-                sudo sed -i "s/^deb /deb [arch=amd64 $extra] /" /etc/apt/sources.list
-              fi
+      - name: Upload release-assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
 
-              if [ "${{ matrix.foreign_arch }}" != "i386" ]; then
-                # arm64 / armhf package indexes live on ports.ubuntu.com
-                codename="$(. /etc/os-release && echo "$UBUNTU_CODENAME")"
-                echo "deb [arch=${{ matrix.foreign_arch }}] http://ports.ubuntu.com/ubuntu-ports ${codename} main universe" \
-                  | sudo tee /etc/apt/sources.list.d/ports.list
-              fi
+      - name: Verify package version consistency
+        run: ./scripts/check-version.sh
 
-              sudo dpkg --add-architecture "${{ matrix.foreign_arch }}"
-              sudo apt-get update -qq
-
-              SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
-              mkdir -p "$SYSROOT"
-              cd "$SYSROOT"
-              for p in libx11-dev libx11-6 libx11-xcb-dev libx11-xcb1 \
-                       libxcb1-dev libxcb1 libxau-dev libxau6 \
-                       libxdmcp-dev libxdmcp6; do
-                apt-get download "${p}:${{ matrix.foreign_arch }}"
-              done
-              # arch-independent proto packages x11.pc pulls in
-              apt-get download x11proto-dev libpthread-stubs0-dev
-              for d in ./*.deb; do dpkg -x "$d" "$SYSROOT"; done
-              ls "$SYSROOT/usr/include/X11" "$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
-              ;;
-          esac
-
-      - name: Install Zig and cargo-zigbuild
-        run: |
-          set -euxo pipefail
-          # Pinned zig + cargo-zigbuild: zig ships its own glibc ABI stubs, so
-          # the glibc version a binary requires becomes a build choice instead
-          # of whatever the runner's glibc happens to be.
-          ZIG_VERSION="0.17.1"
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
-          tar -xJf /tmp/zig.tar.xz -C "$HOME"
-          echo "$HOME/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
-          curl --proto '=https' --tlsv1.2 -LsSf \
-            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
-
-      - name: Build
-        run: |
-          # cargo-zigbuild links through `zig cc`; the `.${GLIBC_FLOOR}` target
-          # suffix caps the required glibc at GLIBC_FLOOR no matter how new the
-          # runner's glibc is (a plain cargo build on ubuntu-latest once
-          # produced binaries demanding GLIBC_2.43). An explicit linker would
-          # opt out of zig, so only -L search paths are exported per-target.
-          case "${{ matrix.target }}" in
-            x86_64-unknown-linux-gnu)
-              # zig cc does not search host linker paths; the X11 runtime
-              # libraries are linked dynamically from the system multiarch dir.
-              LIBDIR="/usr/lib/x86_64-linux-gnu"
-              ;;
-            *)
-              SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
-              LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}"
-              ;;
-          esac
-
-          TARGET_UPPER="$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')"
-          export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-L $LIBDIR"
-
-          # only the cross targets use the downloaded-libs sysroot; the native
-          # build must keep the system pkg-config search paths
-          if [ "${{ matrix.target }}" != "x86_64-unknown-linux-gnu" ]; then
-            export PKG_CONFIG_ALLOW_CROSS=1
-            SYSROOT="${{ github.workspace }}/sysroot-${{ matrix.asset_arch }}"
-            export PKG_CONFIG_SYSROOT_DIR="$SYSROOT"
-            export PKG_CONFIG_LIBDIR="$SYSROOT/usr/lib/${{ matrix.lib_triplet }}/pkgconfig:$SYSROOT/usr/share/pkgconfig"
-          fi
-
-          cargo zigbuild --release --locked --target "${{ matrix.target }}.${GLIBC_FLOOR}"
-
-          BIN="target/${{ matrix.target }}/release/rufus-linux"
-          # The runner's crt and X11 objects carry x86-64-v3 ISA notes that
-          # propagate into the binary; our own code is baseline (rustc default
-          # codegen), so dropping the note keeps the binary runnable on
-          # pre-v3 CPUs. 32-bit x86 has no ISA notes; the removal is a no-op.
-          objcopy --remove-section .note.gnu.property "$BIN" 2>/dev/null || true
-
-          # Guard the declared floor: fail the release if the binary ends up
-          # requiring a newer glibc than the packages advertise.
-          MAX_GLIBC="$(readelf -W -V "$BIN" | grep -o 'Name: GLIBC_[0-9.]*' | sed 's/.*GLIBC_//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
-          if [ -z "$MAX_GLIBC" ] || [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$MAX_GLIBC" | sort -V | tail -1)" != "$GLIBC_FLOOR" ]; then
-            echo "error: $BIN requires GLIBC_${MAX_GLIBC:-unknown}, floor is ${GLIBC_FLOOR}" >&2
-            exit 1
-          fi
-          echo "max required glibc: $MAX_GLIBC (floor $GLIBC_FLOOR)"
-
-      - name: Package tarball, deb and rpm
-        env:
-          ASSET_ARCH: ${{ matrix.asset_arch }}
-          DEB_ARCH: ${{ matrix.deb_arch }}
-          RPM_ARCH: ${{ matrix.rpm_arch }}
-        run: |
-          set -euxo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VERSION="${TAG#v}"
-          BIN="target/${{ matrix.target }}/release/rufus-linux"
-
-          # generic tarball
-          mkdir -p "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}"
-          cp "$BIN" "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/rufus-linux"
-          cp LICENSE README.md "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/"
-          tar -C dist/tar -czf "dist/rufus-linux-${TAG}-${ASSET_ARCH}.tar.gz" "rufus-linux-${TAG}-${ASSET_ARCH}"
-
-          # staging tree for deb/rpm
-          mkdir -p dist/stage/usr/bin dist/stage/usr/share/licenses/rufus-linux dist/stage/usr/share/doc/rufus-linux
-          cp "$BIN" dist/stage/usr/bin/rufus-linux
-          cp LICENSE dist/stage/usr/share/licenses/rufus-linux/LICENSE
-          cp LICENSE dist/stage/usr/share/doc/rufus-linux/copyright
-
-          # desktop integration: menu launcher, icon and AppStream metadata
-          mkdir -p dist/stage/usr/share/applications \
-                   dist/stage/usr/share/icons/hicolor/64x64/apps \
-                   dist/stage/usr/share/metainfo
-          cp packaging/io.github.mohammed-abdelghani.rufus-linux.desktop dist/stage/usr/share/applications/
-          cp packaging/rufus-linux.png dist/stage/usr/share/icons/hicolor/64x64/apps/rufus-linux.png
-          cp packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml dist/stage/usr/share/metainfo/
-
-          # fpm builds both deb and rpm from the same staging tree
-          # (ruby and rpm were installed in the toolchain step)
-          sudo gem install fpm --no-document
-
-          fpm -s dir -t deb \
-            -n rufus-linux -v "$VERSION" --iteration 5 \
-            -a "$DEB_ARCH" \
-            --license "GPL-3.0-only" \
-            --maintainer "$MAINTAINER" \
-            --url "$HOMEPAGE" \
-            --description "Rufus-compatible bootable USB creator for Linux" \
-            --depends "libc6 (>= ${GLIBC_FLOOR})" \
-            --depends libx11-6 \
-            --depends libx11-xcb1 \
-            --depends libxcb1 \
-            --deb-recommends wimtools \
-            --deb-recommends ntfs-3g \
-            --deb-recommends exfatprogs \
-            --deb-recommends curl \
-            --deb-recommends fonts-dejavu-core \
-            --deb-recommends fonts-liberation \
-            --deb-suggests zenity \
-            -C dist/stage usr
-
-          fpm -s dir -t rpm \
-            -n rufus-linux -v "$VERSION" --iteration 5 \
-            -a "$RPM_ARCH" --rpm-os linux \
-            --license "GPLv3+" \
-            --maintainer "$MAINTAINER" \
-            --url "$HOMEPAGE" \
-            --description "Rufus-compatible bootable USB creator for Linux" \
-            --depends "glibc >= ${GLIBC_FLOOR}" \
-            --depends libX11 \
-            --depends libxcb \
-            --rpm-tag 'Recommends: dejavu-sans-fonts' \
-            --rpm-tag 'Recommends: liberation-fonts' \
-            -C dist/stage usr
-
-          # fpm writes to the current directory; collect everything into dist/
-          mv -f ./*.deb ./*.rpm dist/
-
-          # integrity: everything must land under /usr, never doubled or
-          # prefixed with the staging path (guard against fpm mapping quirks)
-          dpkg-deb -c dist/*.deb > /tmp/deb-files.txt 2>/dev/null
-          rpm -qlp dist/*.rpm > /tmp/rpm-files.txt 2>/dev/null
-          grep -q './usr/bin/rufus-linux' /tmp/deb-files.txt
-          ! grep -qE 'dist/stage|bin/bin|share/share' /tmp/deb-files.txt
-          grep -q '^/usr/bin/rufus-linux' /tmp/rpm-files.txt
-          ! grep -qE 'dist/stage|bin/bin|share/share' /tmp/rpm-files.txt
-          ls -la dist/
-
-      - name: Upload to draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euxo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          # artifacts go to a DRAFT release; the publish job flips it live
-          # only after the e2e gate passes
-          gh release create "$TAG" --draft --title "$TAG" \
-            --notes "Release $TAG — draft until the e2e gate passes" \
-            --repo "${{ github.repository }}" || true
-          gh release upload "$TAG" \
-            dist/rufus-linux-*.tar.gz dist/*_*.deb dist/*.rpm \
-            --repo "${{ github.repository }}" --clobber
-
-  checksums:
-    needs: build
-    runs-on: ubuntu-latest
+  # Signed checksum manifest: cosign keyless (Sigstore/Fulcio via the
+  # GitHub OIDC token — no stored private key). Produces a .bundle that
+  # `cosign verify-blob` can check against the public Fulcio root.
+  sign-checksums:
+    name: sign SHA256SUMS (cosign keyless)
+    runs-on: ubuntu-24.04
+    needs: collect
     steps:
-      - name: Generate and upload SHA256SUMS.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euxo pipefail
+          cosign sign-blob --yes --bundle SHA256SUMS.txt.bundle SHA256SUMS.txt
+          ls -la
+
+      - name: Upload signed bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-checksums
+          path: release-assets/SHA256SUMS.txt.bundle
+          if-no-files-found: error
+
+  # SLSA-style build provenance for every asset.
+  attest:
+    name: attest build provenance
+    runs-on: ubuntu-24.04
+    needs: collect
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Attest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
+  # Draft release: assets + checksums + signature bundle go up first so
+  # the per-package tests exercise the EXACT published bytes.
+  draft:
+    name: create draft release
+    runs-on: ubuntu-24.04
+    needs: [collect, sign-checksums]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-checksums
+          path: signed
+
+      - name: Create draft + upload assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release download "$TAG" --repo "${{ github.repository }}" --dir dl --clobber
-          cd dl
-          sha256sum $(ls | grep -v '^SHA256SUMS.txt$') > SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+          gh release create "$TAG" --draft --title "$TAG" \
+            --notes "Release $TAG — draft until all gates pass" \
+            --repo "${{ github.repository }}" || true
+          cp signed/SHA256SUMS.txt.bundle release-assets/
+          (cd release-assets && gh release upload "$TAG" * \
+            --repo "${{ github.repository }}" --clobber)
 
-  # Release gate: the full emulated e2e matrix must pass before the draft
-  # release is published. Any scenario failure keeps the release a draft
-  # and fails this workflow run.
+  # Gate 1: every package tested individually in its target environment
+  # against the draft's exact artifacts.
+  package-tests:
+    needs: draft
+    uses: ./.github/workflows/package-tests.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+      source: release
+      subset: ${{ github.event.inputs.subset || 'full' }}
+    permissions:
+      contents: read
+      actions: read
+
+  # Gate 2: full emulated e2e matrix (unchanged from v0.2.0 flow).
   e2e-gate:
-    needs: [build]
+    needs: draft
     uses: ./.github/workflows/e2e.yml
     with:
       mode: "full"
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
       issues: write
 
+  # The generated docs/PACKAGE-TEST-RESULTS.md is published as a docs PR,
+  # mirroring how e2e.yml publishes TEST-RESULTS.md. Needs the write
+  # token, so it lives here rather than inside package-tests.yml.
+  publish-docs:
+    name: publish package-test docs
+    runs-on: ubuntu-24.04
+    needs: package-tests
+    if: success() && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-test-report
+          path: pkgdoc
+
+      - name: Publish PACKAGE-TEST-RESULTS update as a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cp pkgdoc/docs/PACKAGE-TEST-RESULTS.md docs/PACKAGE-TEST-RESULTS.md
+          if git diff --quiet -- docs/PACKAGE-TEST-RESULTS.md && git ls-files --error-unmatch docs/PACKAGE-TEST-RESULTS.md >/dev/null 2>&1; then
+            echo "PACKAGE-TEST-RESULTS.md unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B docs/package-test-results
+          git add docs/PACKAGE-TEST-RESULTS.md
+          git commit -m "docs: update PACKAGE-TEST-RESULTS.md from package test run ${GITHUB_RUN_ID}" || exit 0
+          git push --force-with-lease origin docs/package-test-results
+          gh pr create --title "docs: update PACKAGE-TEST-RESULTS.md" \
+            --body "Automated regeneration from package test run ${GITHUB_RUN_ID} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            --head docs/package-test-results --base main || true
+
   publish:
-    needs: [build, checksums, e2e-gate]
-    runs-on: ubuntu-latest
+    name: publish release
+    runs-on: ubuntu-24.04
+    needs: [build, collect, sign-checksums, attest, draft, package-tests, e2e-gate]
     steps:
       - name: Publish the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
           gh release edit "$TAG" --draft=false --repo "${{ github.repository }}"
+
+      - name: Post-publish verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p verify && cd verify
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir . --clobber
+          sha256sum -c SHA256SUMS.txt
+          echo "release assets verified against SHA256SUMS.txt"
+          gh release view "$TAG" --repo "${{ github.repository }}" --json url -q .url
+
+  # If any gate fails the draft stays a draft; open/update a tracking
+  # issue so the failure is visible instead of silent.
+  notify-failure:
+    name: report release failure
+    runs-on: ubuntu-24.04
+    needs: [collect, sign-checksums, attest, draft, package-tests, e2e-gate]
+    if: failure()
+    steps:
+      - name: Open or update release-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          TITLE="release-failure: ${TAG}"
+          BODY="The release workflow for \`${TAG}\` failed a gate; the draft release was NOT published.
+
+          Run: ${RUN_URL}
+
+          Check the failing job (package-tests or e2e-gate) for the per-package report. The draft release keeps its assets for inspection."
+          EXISTING=$(gh issue list --repo "${{ github.repository }}" \
+            --search "in:title \"${TITLE}\"" --state open --json number -q '.[0].number' || true)
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "${{ github.repository }}" --body "Still failing — new run: ${RUN_URL}"
+          else
+            gh issue create --repo "${{ github.repository }}" \
+              --title "$TITLE" --body "$BODY" --label bug || \
+              gh issue create --repo "${{ github.repository }}" \
+                --title "$TITLE" --body "$BODY"
+          fi

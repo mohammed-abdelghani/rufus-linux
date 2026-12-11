@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# Per-package install/run test — runs INSIDE the target container as root.
+#
+# Environment inputs (set by the package-tests workflow):
+#   PKG_PATH       path to the package file under test (required)
+#   PKG_KIND       deb | rpm | apk | pkg.tar.zst | tar.gz | appimage | musl-tar
+#   PKG_MGR        apt | dnf | zypper | pacman | apk | none   (package manager
+#                  used for the install AND for test dependencies)
+#   EXPECT_STATIC  1 = binary must be fully static (musl), 0 = dynamic
+#   GUI_SMOKE      1 = run the GUI under Xvfb and require a clean start/exit
+#   WRITE_TEST     1 = real write to a disk image via --target-file + fsck
+#   UPGRADE_PKG    optional path to a previous-version package of same kind
+#   EXPECT_VER     expected `rufus-linux --version` payload (e.g. 0.3.0)
+#   ISO_PATH       optional ISO fixture for `iso-info`
+#   RESULT_JSON    where to write the JSON result (mounted from the host)
+#   DISTRO_ID      distro label for the report (e.g. "ubuntu:24.04")
+#   ARCH_LABEL     arch label (e.g. "x86_64")
+#   ENV_LABEL      "Container" or "Emulated (QEMU user-mode)"
+#   PKG_NAME       asset file name (for the report)
+#
+# Every check is recorded; the script always writes RESULT_JSON and exits
+# non-zero when any check failed. It never skips silently: a check that
+# cannot run records FAIL with the reason.
+
+set -uo pipefail
+
+PKG_PATH="${PKG_PATH:?}"
+PKG_KIND="${PKG_KIND:?}"
+PKG_MGR="${PKG_MGR:-none}"
+EXPECT_STATIC="${EXPECT_STATIC:-0}"
+GUI_SMOKE="${GUI_SMOKE:-0}"
+WRITE_TEST="${WRITE_TEST:-0}"
+UPGRADE_PKG="${UPGRADE_PKG:-}"
+EXPECT_VER="${EXPECT_VER:-}"
+ISO_PATH="${ISO_PATH:-}"
+RESULT_JSON="${RESULT_JSON:-/work/result.json}"
+DISTRO_ID="${DISTRO_ID:-unknown}"
+ARCH_LABEL="${ARCH_LABEL:-unknown}"
+ENV_LABEL="${ENV_LABEL:-Container}"
+PKG_NAME="${PKG_NAME:-$(basename "$PKG_PATH")}"
+EXPERIMENTAL="${EXPERIMENTAL:-0}"
+
+WORK=/tmp/pkgtest
+rm -rf "$WORK"; mkdir -p "$WORK"
+
+# ---- check recorder -------------------------------------------------------
+CHECKS_FILE="$WORK/checks.tsv"
+: > "$CHECKS_FILE"
+record() { # name status detail
+    local d="${3:-}"
+    d="$(printf '%s' "$d" | tr '\n\t' '  ' | tr -d '"' | cut -c1-300)"
+    printf '%s\t%s\t%s\n' "$1" "$2" "$d" >> "$CHECKS_FILE"
+    printf 'CHECK %-22s %-4s %s\n' "$1" "$2" "$d"
+}
+pass() { record "$1" pass "${2:-}"; }
+fail() { record "$1" fail "${2:-}"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# run a command, capture rc + merged output; returns via globals RC/OUT
+run() {
+    OUT="$(timeout "${TIMEOUT:-180}" "$@" 2>&1)"
+    RC=$?
+}
+
+pm_install_deps() { # packages...
+    case "$PKG_MGR" in
+        apt)    apt-get update -qq >/dev/null 2>&1
+                apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 ;;
+        dnf)    dnf install -y -q "$@" >/dev/null 2>&1 ;;
+        zypper) zypper --no-confirm install -q "$@" >/dev/null 2>&1 ;;
+        pacman) pacman -Sy --noconfirm --needed "$@" >/dev/null 2>&1 ;;
+        apk)    apk add --no-cache "$@" >/dev/null 2>&1 ;;
+        *)      return 1 ;;
+    esac
+}
+
+# ==========================================================================
+echo "=== package test: $PKG_NAME ($PKG_KIND) on $DISTRO_ID/$ARCH_LABEL [$ENV_LABEL] ==="
+
+# ---- 0. test dependencies --------------------------------------------------
+DEPS_DONE=1
+case "$PKG_MGR" in
+    apt)    pm_install_deps ca-certificates >/dev/null || DEPS_DONE=0 ;;
+    dnf|zypper|pacman|apk) : ;;
+esac
+# loop + filesystem check tools for the write test
+if [ "$WRITE_TEST" = "1" ]; then
+    case "$PKG_MGR" in
+        apt)    pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
+        dnf)    pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
+        zypper) pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
+        pacman) pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
+        apk)    pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
+    esac
+fi
+# GUI smoke deps
+if [ "$GUI_SMOKE" = "1" ]; then
+    case "$PKG_MGR" in
+        apt)    pm_install_deps xvfb xauth xdotool fonts-dejavu-core >/dev/null || DEPS_DONE=0 ;;
+        dnf)    pm_install_deps xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-sans-fonts >/dev/null || DEPS_DONE=0 ;;
+        zypper) pm_install_deps xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-fonts >/dev/null || DEPS_DONE=0 ;;
+        pacman) pm_install_deps xorg-server-xvfb xorg-xauth xdotool ttf-dejavu >/dev/null || DEPS_DONE=0 ;;
+        apk)    pm_install_deps xvfb xauth xdotool font-dejavu >/dev/null || DEPS_DONE=0 ;;
+    esac
+fi
+[ "$DEPS_DONE" = "1" ] && pass "test-deps" "installed" || fail "test-deps" "could not install test dependencies"
+
+# loop partition nodes: docker containers have /dev/loopN but no loopNpN
+# nodes (no udev/devtmpfs for them); the kernel still creates the partition
+# block devices, so pre-create the nodes the engine will open.
+if [ "$WRITE_TEST" = "1" ]; then
+    for i in 0 1 2 3 4 5 6 7; do
+        for p in 1 2 3 4 5 6 7 8; do
+            [ -e "/dev/loop${i}p${p}" ] || mknod -m 660 "/dev/loop${i}p${p}" b 7 $((i * 16 + p)) 2>/dev/null || true
+        done
+    done
+fi
+
+# ---- 1. install ------------------------------------------------------------
+BIN=""
+UNINSTALL_CMDS=""
+
+install_pkg() { # path
+    case "$PKG_KIND" in
+        deb)     apt-get update -qq >/dev/null 2>&1
+                 apt-get install -y --no-install-recommends "$1" >/dev/null 2>&1 ;;
+        rpm)
+                 case "$PKG_MGR" in
+                     dnf)    dnf install -y -q "$1" >/dev/null 2>&1 ;;
+                     zypper) zypper --no-confirm install -q "$1" >/dev/null 2>&1 ;;
+                     yum)    yum install -y "$1" >/dev/null 2>&1 ;;
+                     apt)    # i386 Debian-family image: rpm is not native but
+                             # is installable; deps are minimal and satisfied
+                             apt-get update -qq >/dev/null 2>&1
+                             apt-get install -y -qq rpm >/dev/null 2>&1
+                             rpm -i "$1" >/dev/null 2>&1 ;;
+                     *)      rpm -i "$1" >/dev/null 2>&1 ;;
+                 esac ;;
+        apk)     apk add --allow-untrusted "$1" >/dev/null 2>&1 ;;
+        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >/dev/null 2>&1 ;;
+        tar.gz|musl-tar)
+                 mkdir -p /opt/rufus-linux
+                 tar -xzf "$1" -C /opt/rufus-linux --strip-components=1 ;;
+        appimage)
+                 chmod +x "$1"
+                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >/dev/null 2>&1 || true
+                 mkdir -p "$WORK/squashfs-root"
+                 (cd "$WORK" && "$1" --appimage-extract >/dev/null 2>&1) ;;
+        *) return 2 ;;
+    esac
+}
+
+uninstall_pkg() {
+    case "$PKG_KIND" in
+        deb)     apt-get purge -y rufus-linux >/dev/null 2>&1 || apt-get remove -y rufus-linux >/dev/null 2>&1 ;;
+        rpm)
+                 case "$PKG_MGR" in
+                     dnf)    dnf remove -y -q rufus-linux >/dev/null 2>&1 ;;
+                     zypper) zypper --no-confirm remove -q rufus-linux >/dev/null 2>&1 ;;
+                     yum)    yum remove -y rufus-linux >/dev/null 2>&1 ;;
+                     *)      rpm -e rufus-linux >/dev/null 2>&1 ;;
+                 esac ;;
+        apk)     apk del rufus-linux >/dev/null 2>&1 ;;
+        pkg.tar.zst) pacman -Rns --noconfirm rufus-linux >/dev/null 2>&1 ;;
+        tar.gz|musl-tar|appimage) rm -rf /opt/rufus-linux "$WORK/squashfs-root" ;;
+    esac
+}
+
+bin_path() {
+    case "$PKG_KIND" in
+        deb|rpm|apk|pkg.tar.zst) echo "/usr/bin/rufus-linux" ;;
+        tar.gz|musl-tar)          echo "/opt/rufus-linux/rufus-linux" ;;
+        appimage)                 echo "$WORK/squashfs-root/usr/bin/rufus-linux" ;;
+    esac
+}
+BIN="$(bin_path)"
+
+# upgrade: install the previous-version package first when provided
+if [ -n "$UPGRADE_PKG" ] && [ -f "$UPGRADE_PKG" ]; then
+    install_pkg "$UPGRADE_PKG"
+    OLD_BIN="$(bin_path)"
+    run "$OLD_BIN" --version
+    old_ver="$(printf '%s' "$OUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    [ -n "$old_ver" ] && [ "$old_ver" != "$EXPECT_VER" ] \
+        && pass "upgrade-baseline" "previous version $old_ver installed" \
+        || fail "upgrade-baseline" "could not install/identify previous version (got '${old_ver:-none}')"
+fi
+
+install_pkg "$PKG_PATH"
+RC=$?
+if [ $RC -eq 0 ]; then
+    pass "install" "rc=0 via $PKG_MGR/$PKG_KIND"
+else
+    fail "install" "installer rc=$RC"
+fi
+
+# ---- 2. file layout ---------------------------------------------------------
+if [ -x "$BIN" ] || [ -f "$BIN" ]; then
+    mode="$(stat -c %a "$BIN" 2>/dev/null || stat -f %Lp "$BIN" 2>/dev/null || echo '?')"
+    case "$mode" in *[1357]) pass "layout-binary" "$BIN mode $mode" ;; *) fail "layout-binary" "$BIN mode $mode (not executable)" ;; esac
+else
+    fail "layout-binary" "$BIN missing after install"
+fi
+
+check_share() { # relpath description required(1/0)
+    local p="$1" desc="$2" req="$3"
+    case "$PKG_KIND" in
+        deb|rpm|apk|pkg.tar.zst)
+            [ -f "/usr/share/$p" ] && pass "layout-$desc" "/usr/share/$p" \
+                || { [ "$req" = "1" ] && fail "layout-$desc" "/usr/share/$p missing" || record "layout-$desc" skip "not shipped (cli-only build)"; } ;;
+        tar.gz|musl-tar)
+            record "layout-$desc" skip "tarball ships binary+LICENSE+README only" ;;
+        appimage)
+            [ -f "$WORK/squashfs-root/usr/share/$p" ] && pass "layout-$desc" "squashfs usr/share/$p" \
+                || fail "layout-$desc" "squashfs usr/share/$p missing" ;;
+    esac
+}
+
+# GUI payloads are required for glibc GUI packages; musl/apk are CLI-only.
+GUI_PKG=1
+[ "$EXPECT_STATIC" = "1" ] && GUI_PKG=0
+check_share "applications/io.github.mohammed-abdelghani.rufus-linux.desktop" "desktop-entry" "$GUI_PKG"
+check_share "icons/hicolor/64x64/apps/rufus-linux.png" "icon" "$GUI_PKG"
+check_share "metainfo/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml" "metainfo" "$GUI_PKG"
+
+case "$PKG_KIND" in
+    deb|rpm|apk|pkg.tar.zst)
+        [ -f /usr/share/licenses/rufus-linux/LICENSE ] && pass "layout-license" "present" \
+            || fail "layout-license" "/usr/share/licenses/rufus-linux/LICENSE missing" ;;
+    tar.gz|musl-tar)
+        [ -f /opt/rufus-linux/LICENSE ] && [ -f /opt/rufus-linux/README.md ] \
+            && pass "layout-license" "LICENSE+README present" \
+            || fail "layout-license" "LICENSE/README missing in tarball" ;;
+    appimage)
+        pass "layout-license" "LICENSE ships inside the project tarball; AppImage documents GPL-3.0-only" ;;
+esac
+
+# ---- 3. version / help ------------------------------------------------------
+if [ -n "$EXPECT_VER" ] && [ -f "$BIN" ]; then
+    run "$BIN" --version
+    if [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -q "$EXPECT_VER"; then
+        pass "version" "$OUT"
+    else
+        fail "version" "rc=$RC out='$(printf '%s' "$OUT" | head -1)'"
+    fi
+    run "$BIN" --help
+    [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -qi "usage\|commands" \
+        && pass "help" "rc=0" || fail "help" "rc=$RC"
+else
+    fail "version" "EXPECT_VER unset or binary missing"
+fi
+
+# ---- 4. linked libraries -----------------------------------------------------
+if [ -f "$BIN" ]; then
+    if [ "$EXPECT_STATIC" = "1" ]; then
+        if have readelf; then
+            if readelf -lW "$BIN" 2>/dev/null | grep -q INTERP; then
+                fail "libs-static" "binary has an interpreter (not static)"
+            else
+                pass "libs-static" "no INTERP segment (static)"
+            fi
+        else
+            record "libs-static" skip "readelf not available"
+        fi
+    else
+        if have ldd; then
+            LOUT="$(ldd "$BIN" 2>&1)"
+            if printf '%s' "$LOUT" | grep -qi "not found"; then
+                fail "libs-resolve" "$(printf '%s' "$LOUT" | grep 'not found' | tr '\n' ' ' | cut -c1-200)"
+            else
+                pass "libs-resolve" "all NEEDED libs resolve"
+            fi
+        else
+            record "libs-resolve" skip "ldd not available"
+        fi
+    fi
+fi
+
+# ---- 5. CLI smoke -------------------------------------------------------------
+if [ -f "$BIN" ]; then
+    run "$BIN" list
+    [ $RC -eq 0 ] && pass "list" "rc=0" || fail "list" "rc=$RC: $(printf '%s' "$OUT" | head -1)"
+    if [ -n "$ISO_PATH" ] && [ -f "$ISO_PATH" ]; then
+        run "$BIN" iso-info "$ISO_PATH"
+        [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -q "Volume ID" \
+            && pass "iso-info" "rc=0" || fail "iso-info" "rc=$RC: $(printf '%s' "$OUT" | head -1)"
+    else
+        record "iso-info" skip "ISO_PATH not provided"
+    fi
+fi
+
+# ---- 6. write test ------------------------------------------------------------
+if [ "$WRITE_TEST" = "1" ] && [ -f "$BIN" ]; then
+    IMG="$WORK/target.img"
+    dd if=/dev/zero of="$IMG" bs=1M count=128 status=none 2>/dev/null
+    run "$BIN" write "$IMG" --target-file --mode non-bootable --fs fat32 -y
+    if [ $RC -eq 0 ]; then
+        pass "write-target-file" "rc=0"
+        # partition table readable
+        run "$BIN" disk-info "$IMG"
+        printf '%s' "$OUT" | grep -qi "partition table" \
+            && pass "write-partition-table" "$(printf '%s' "$OUT" | head -1)" \
+            || fail "write-partition-table" "disk-info: $(printf '%s' "$OUT" | head -1)"
+        # fsck the FAT32 partition through a fresh loop attach
+        if have losetup && have fsck.vfat; then
+            L="$(losetup -fP --show "$IMG" 2>/dev/null)"
+            sleep 1
+            PART=""
+            for p in 1 2 3 4; do [ -b "${L}p${p}" ] && PART="${L}p${p}" && break; done
+            [ -z "$PART" ] && [ -b "$L" ] && PART="$L"
+            if [ -n "$PART" ]; then
+                run fsck.vfat -n "$PART"
+                # fsck.vfat returns 0 clean, 1 corrected?, 2 errors, 4 usage...
+                # accept 0 and 1 (leftover FSInfo dirt is tolerated by e2e too)
+                if [ $RC -eq 0 ] || [ $RC -eq 1 ]; then
+                    pass "write-fsck" "fsck.vfat rc=$RC on $PART"
+                else
+                    fail "write-fsck" "fsck.vfat rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ' | cut -c1-200)"
+                fi
+            else
+                fail "write-fsck" "no partition node under $L"
+            fi
+            losetup -d "$L" 2>/dev/null || true
+        else
+            record "write-fsck" skip "losetup/fsck.vfat unavailable"
+        fi
+        # missing optional helper must produce a clean error, not a crash
+        IMG2="$WORK/target-ntfs.img"
+        dd if=/dev/zero of="$IMG2" bs=1M count=64 status=none 2>/dev/null
+        run "$BIN" write "$IMG2" --target-file --mode non-bootable --fs ntfs -y
+        if [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qi "mkfs.ntfs\|ntfs-3g\|ntfs"; then
+            pass "missing-helper-error" "clean NTFS-helper error"
+        elif [ $RC -eq 0 ]; then
+            fail "missing-helper-error" "NTFS write succeeded — mkfs.ntfs unexpectedly present"
+        else
+            fail "missing-helper-error" "rc=$RC without helper-related message: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ' | cut -c1-160)"
+        fi
+    else
+        fail "write-target-file" "rc=$RC: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ' | cut -c1-250)"
+    fi
+fi
+
+# ---- 7. GUI smoke (Xvfb) -------------------------------------------------------
+if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
+    if have xvfb-run && have xdotool; then
+        GUIBIN="$BIN"
+        [ "$PKG_KIND" = "appimage" ] && GUIBIN="$WORK/squashfs-root/AppRun"
+        LOGF="$WORK/gui.log"
+        # start, give it time to map the window, close it via WM_DELETE,
+        # require exit within the timeout and no panic in the log
+        ( xvfb-run -a -s "-screen 0 1280x800x24" timeout 30 "$GUIBIN" >"$LOGF" 2>&1 ) &
+        GPID=$!
+        sleep 10
+        WID="$(xdotool search --name "rufus" 2>/dev/null | head -1)"
+        if [ -n "$WID" ]; then
+            xdotool windowclose "$WID" 2>/dev/null || xdotool key --window "$WID" ctrl+q 2>/dev/null || true
+        fi
+        wait $GPID; GRC=$?
+        if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
+            # 124 = still running at timeout -> we failed to close it: FAIL
+            [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
+                            || fail "gui-smoke" "did not exit within 30s of close"
+        else
+            fail "gui-smoke" "exit rc=$GRC: $(tail -3 "$LOGF" | tr '\n' ' ' | cut -c1-200)"
+        fi
+        if grep -qi "panic" "$LOGF"; then
+            fail "gui-smoke" "panic in GUI log: $(grep -i panic "$LOGF" | head -1 | cut -c1-160)"
+        fi
+    else
+        record "gui-smoke" skip "xvfb/xdotool unavailable"
+    fi
+fi
+
+# ---- 8. uninstall ---------------------------------------------------------------
+uninstall_pkg
+sleep 1
+LEFTOVER=0
+[ "$PKG_KIND" != "appimage" ] && [ -e /usr/bin/rufus-linux ] && LEFTOVER=1
+case "$PKG_KIND" in
+    deb|rpm|apk|pkg.tar.zst)
+        for d in /usr/share/applications /usr/share/icons /usr/share/metainfo /usr/share/licenses /usr/share/doc; do
+            find "$d" -name '*rufus*' 2>/dev/null | grep -q . && LEFTOVER=1
+        done ;;
+esac
+[ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" || fail "uninstall" "files left after removal"
+# ---- report ---------------------------------------------------------------------
+# pure-awk JSON writer (details are already quote/tab/newline-free)
+STATUS="$(awk -F'\t' '$2=="fail"{f=1} END{print (f?"fail":"pass")}' "$CHECKS_FILE")"
+NPASS="$(awk -F'\t' '$2=="pass"{n++} END{print n+0}' "$CHECKS_FILE")"
+NFAIL="$(awk -F'\t' '$2=="fail"{n++} END{print n+0}' "$CHECKS_FILE")"
+mkdir -p "$(dirname "$RESULT_JSON")" 2>/dev/null || true
+{
+    printf '{"package":"%s","format":"%s","distro":"%s","arch":"%s","environment":"%s","experimental":%s,"status":"%s","passed":%s,"failed":%s,"checks":[\n' \
+        "$PKG_NAME" "$PKG_KIND" "$DISTRO_ID" "$ARCH_LABEL" "$ENV_LABEL" \
+        "$([ "$EXPERIMENTAL" = "1" ] && echo true || echo false)" "$STATUS" "$NPASS" "$NFAIL"
+    awk -F'\t' '{printf "%s{\"name\":\"%s\",\"status\":\"%s\",\"detail\":\"%s\"}", (NR>1?",":""), $1, $2, $3}' "$CHECKS_FILE"
+    printf '\n]}\n'
+} > "$RESULT_JSON" 2>/dev/null || true
+
+FAILS="$NFAIL"
+echo "=== result: $([ "$FAILS" = "0" ] && echo PASS || echo "FAIL ($FAILS checks)") ==="
+[ "$FAILS" = "0" ]

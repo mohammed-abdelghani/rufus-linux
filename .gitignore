@@ -13,3 +13,20 @@ tests/e2e/cache/
 
 # e2e run reports
 tests/e2e/reports/
+
+# package-test local artifacts
+dist/
+archpkg/
+apkbuild/
+appdir-*/
+*.sqfs
+*.AppImage
+dl/
+results/
+canary/
+vm/
+release-assets/
+signed/
+verify/
+__pycache__/
+*.pyc

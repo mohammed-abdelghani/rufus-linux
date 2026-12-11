@@ -1,0 +1,4 @@
+#!/bin/sh
+# AppImage entry point: the payload lives in usr/bin inside the squashfs.
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$HERE/usr/bin/rufus-linux" "$@"

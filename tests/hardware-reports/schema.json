@@ -13,7 +13,8 @@
     "usb_device",
     "iso",
     "settings",
-    "result"
+    "result",
+    "package"
   ],
   "additionalProperties": false,
   "properties": {
@@ -76,6 +77,11 @@
       "type": "string",
       "default": "",
       "description": "File name of the attached rufus.log, if any."
+    },
+    "package": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Package format and distro the binary came from, e.g. 'deb (amd64) on Ubuntu 24.04' or 'source build'."
     }
   }
 }

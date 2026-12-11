@@ -103,6 +103,37 @@ posts the Markdown report as a pull-request comment, writes
 On GitHub-hosted runners `/dev/kvm` is normally available; the workflow
 detects it and records KVM vs TCG in the report environment section.
 
+## Per-package tests (`package-tests.yml`)
+
+The e2e suite tests the binary; the package-tests workflow tests the
+**artifacts users actually install**. One job per
+package x distro x arch runs `tests/package/in-container.sh` inside a
+privileged container of the target distro:
+
+- install via the native package manager (`apt`, `rpm`, `pacman`,
+  `apk`, tarball extract, AppImage extract);
+- file layout (binary, desktop entry, icon, metainfo, license);
+- `--version`/`--help`/`ldd` (musl packages must be fully static);
+- functional smoke: `list`, `iso-info` on a pinned ISO fixture, and a
+  real write to a loop device verified with `fsck.vfat`;
+- GUI smoke under Xvfb for GUI packages (skipped with a stated reason
+  for CLI-only musl/apk packages);
+- missing-helper error paths;
+- uninstall cleanliness and deb/rpm upgrades from the previous release.
+
+A separate QEMU system job installs the `.deb` on an Ubuntu cloud
+image and exercises `pkexec rufus-linux helper-write` as an
+unprivileged user against a virtual USB disk. Canary jobs feed a
+corrupted package and a bad checksum through the same harness to prove
+it reports failure.
+
+Results carry an environment label — **Container**, **Emulated (QEMU
+user-mode)** or **Emulated (QEMU system)** — and are merged into
+`report.json`/`report.md`/`junit.xml` plus the generated
+`docs/PACKAGE-TEST-RESULTS.md`. The release workflow gates publishing
+on every required package passing; experimental packages are reported
+but non-blocking. See docs/PACKAGING.md for reproducing a single test.
+
 ## Scenario coverage and exclusions
 
 `xtask/src/scenario.rs` generates the matrix programmatically:

@@ -1,6 +1,6 @@
 [package]
 name = "rufus-linux"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Linux rewrite of Rufus - create bootable USB drives"
 license = "GPL-3.0-only"
@@ -9,9 +9,28 @@ readme = "README.md"
 keywords = ["rufus", "bootable-usb", "usb", "iso", "windows-to-go"]
 categories = ["command-line-utilities", "filesystem"]
 
+[features]
+# The GUI needs shared X11/Wayland libraries at runtime (softbuffer's X11
+# backend links libX11), so fully static musl builds disable it and ship a
+# CLI-only binary. Everything else is always built.
+default = ["gui"]
+gui = [
+    "dep:winit",
+    "dep:softbuffer",
+    "dep:arboard",
+    "dep:image",
+    "dep:resvg",
+    "dep:ab_glyph",
+    "dep:rustybuzz",
+    "dep:unicode-bidi",
+    "dep:md-5",
+    "dep:sha1",
+    "dep:dirs",
+]
+
 [dependencies]
-winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
-softbuffer = { version = "0.4", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"], optional = true }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "wayland", "wayland-dlopen"], optional = true }
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
@@ -20,27 +39,27 @@ nix = { version = "0.32", default-features = false, features = ["fs", "mount"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-dirs = "7"
+dirs = { version = "7", optional = true }
 crc32fast = "1"
-sha1 = "0.11"
+sha1 = { version = "0.11", optional = true }
 sha2 = "0.11"
-md-5 = "0.11"
+md-5 = { version = "0.11", optional = true }
 flate2 = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"], optional = true }
 # Window/taskbar icon: decode the packaged 64x64 PNG once (png-only build of
 # the image crate; no other image features are pulled in).
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 # Toolbar icon rasterization: the SVG icon set in assets/icons is rendered to
 # RGBA bitmaps at startup-size with resvg (pure Rust, no C toolchain). The
 # "text"/"system-fonts"/"raster-images" features stay off — the icons are pure
 # vector shapes.
-resvg = { version = "0.51", default-features = false }
-ab_glyph = "0.2"
+resvg = { version = "0.51", default-features = false, optional = true }
+ab_glyph = { version = "0.2", optional = true }
 # Text shaping + bidi for the multilingual UI (Arabic/Hebrew/Indic/Thai scripts
 # in the Rufus locale set); pure Rust, no C toolchain needed.
-rustybuzz = "0.20"
-unicode-bidi = "0.3"
+rustybuzz = { version = "0.20", optional = true }
+unicode-bidi = { version = "0.3", optional = true }
 
 [profile.release]
 strip = true

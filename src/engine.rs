@@ -112,6 +112,7 @@ const BB_PATTERNS: [&[u32]; 5] = [
 ];
 
 /// Entry labels of Rufus's "Number of passes" combobox.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const BB_PASSES_NAMES: [&str; 5] = [
     "1 pass",
     "2 passes",
@@ -413,6 +414,7 @@ pub fn find_windows_wim(iso: &IsoImage) -> Option<&iso9660::IsoEntry> {
 
 /// One edition of an install.wim: 1-based index + display name.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub struct WimImage {
     pub index: u32,
     pub name: String,
@@ -424,6 +426,7 @@ pub struct WimImage {
 /// FIX(wtg-parse): WTG used to re-open and re-parse the whole ISO here,
 /// although the pipeline already holds a parsed IsoImage — split the open
 /// step from the WIM-XML walk so setup_wtg_boot can reuse its copy.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn wim_image_list(iso_path: &Path) -> Result<Vec<WimImage>> {
     let mut f = std::fs::File::open(iso_path)?;
     let iso = iso9660::parse_iso(&mut f)?;

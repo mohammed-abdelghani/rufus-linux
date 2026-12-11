@@ -1,13 +1,16 @@
 mod bcd;
 mod bootpatch;
+#[cfg(feature = "gui")]
 mod config;
 mod device;
 mod disk;
+#[cfg(feature = "gui")]
 mod download;
 mod engine;
 mod error;
 mod fat32;
 mod gpt;
+#[cfg(feature = "gui")]
 mod gui;
 mod iso9660;
 mod locale;
@@ -183,7 +186,7 @@ fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     match cli.cmd {
-        None => gui::run(None),
+        None => run_gui(None),
         Some(Cmd::Gui { locale }) => {
             let idx = locale
                 .as_deref()
@@ -201,7 +204,7 @@ fn main() -> Result<()> {
                     })
                 })
                 .transpose()?;
-            gui::run(idx)
+            run_gui(idx)
         }
         Some(Cmd::HelperWrite) => helper_write(),
         Some(Cmd::List { all }) => {
@@ -528,6 +531,22 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Launch the GUI when the `gui` feature is compiled in (default); static
+/// musl builds ship `--no-default-features` and are CLI-only because the
+/// softbuffer X11 backend needs libX11 at runtime.
+#[cfg(feature = "gui")]
+fn run_gui(locale: Option<usize>) -> Result<()> {
+    gui::run(locale)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_gui(_locale: Option<usize>) -> Result<()> {
+    anyhow::bail!(
+        "this rufus-linux build has no GUI support — it is a CLI-only \
+         static build; install a glibc package for the graphical interface"
+    )
 }
 
 /// A loop device attached to a harness-owned image file for `--target-file`.

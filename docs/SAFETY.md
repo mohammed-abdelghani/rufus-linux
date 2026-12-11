@@ -25,11 +25,13 @@ see [Testing](TESTING.md) for what that does and does not cover.
 
 ## Privilege model
 
-The GUI relaunches itself through `pkexec` so the whole application runs
-as root for the duration of a write (see `src/gui/`). A narrower design —
-an unprivileged GUI plus a small privileged helper that only performs
-block-device writes — is on the roadmap but is **not implemented**; do
-not rely on a hardened privilege separation today.
+The GUI always runs unprivileged. When the user presses START it spawns a
+short-lived hidden `rufus-linux helper-write` subprocess through `pkexec`;
+polkit authorizes the `org.freedesktop.policykit.exec` action and only the
+write process — which performs the partition/format/copy work — runs as
+root for the duration of the write (see `src/gui/` and `src/main.rs`).
+The helper speaks a JSON-lines protocol on stdin/stdout and accepts a
+cancel line on stdin. The GUI process itself never holds root.
 
 ## Not yet verified
 

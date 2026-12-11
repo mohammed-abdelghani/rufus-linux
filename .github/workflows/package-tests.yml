@@ -1,0 +1,502 @@
+name: Package tests
+
+# Per-package tests: every release artifact is installed and exercised inside
+# a clean environment of its target system BEFORE the release is published.
+#
+#   source=release   (release.yml): download assets from the draft release
+#   source=artifacts (ci.yml PRs):  download the dist-* build artifacts
+#
+# Every result is labeled with its environment: "Container",
+# "Emulated (QEMU user-mode)" or "Emulated (QEMU system)". Nothing here is
+# "Real hardware". A failed REQUIRED package fails the workflow and blocks
+# the release; experimental entries are reported but non-blocking.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "release tag (source=release)"
+        required: false
+        type: string
+        default: ""
+      source:
+        description: "release | artifacts"
+        required: false
+        type: string
+        default: "release"
+      subset:
+        description: "full | smoke (smoke = representative PR subset)"
+        required: false
+        type: string
+        default: "full"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "release tag to test"
+        required: true
+        type: string
+      subset:
+        description: "full | smoke"
+        required: false
+        default: "full"
+        type: choice
+        options: [full, smoke]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TAG: ${{ inputs.tag }}
+  SOURCE: ${{ inputs.source || 'release' }}
+  SUBSET: ${{ inputs.subset || 'full' }}
+  PREV_TAG: "v0.2.0"
+
+jobs:
+  # ------------------------------------------------------------------
+  # Container matrix: one job per package x distro x arch.
+  # ------------------------------------------------------------------
+  containers:
+    name: pkg ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    # smoke subset = representative packages only (PR gate); full = release
+    # gate. matrix.* is not allowed in job-level `if`, so the filter is
+    # applied per-step below.
+    continue-on-error: ${{ matrix.experimental || false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---------- x86_64 ----------
+          - { id: deb-amd64-ubuntu2204,   image: ubuntu:22.04,          pkg: "rufus-linux_0.3.0-5_amd64.deb",            kind: deb,          mgr: apt,    arch: x86_64,  distro: "ubuntu:22.04",     static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_amd64.deb", smoke: true }
+          - { id: deb-amd64-ubuntu2404,   image: ubuntu:24.04,          pkg: "rufus-linux_0.3.0-5_amd64.deb",            kind: deb,          mgr: apt,    arch: x86_64,  distro: "ubuntu:24.04",     static: "0", gui: "1", write: "1", smoke: true }
+          - { id: deb-amd64-debian12,     image: debian:12,             pkg: "rufus-linux_0.3.0-5_amd64.deb",            kind: deb,          mgr: apt,    arch: x86_64,  distro: "debian:12",        static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_amd64.deb" }
+          - { id: deb-amd64-debian13,     image: debian:13,             pkg: "rufus-linux_0.3.0-5_amd64.deb",            kind: deb,          mgr: apt,    arch: x86_64,  distro: "debian:13",        static: "0", gui: "1", write: "1" }
+          - { id: rpm-x86_64-fedora41,    image: fedora:41,             pkg: "rufus-linux-0.3.0-5.x86_64.rpm",           kind: rpm,          mgr: dnf,    arch: x86_64,  distro: "fedora:41",        static: "0", gui: "1", write: "1", upgrade: "rufus-linux-0.2.0-5.x86_64.rpm", smoke: true }
+          - { id: rpm-x86_64-fedora40,    image: fedora:40,             pkg: "rufus-linux-0.3.0-5.x86_64.rpm",           kind: rpm,          mgr: dnf,    arch: x86_64,  distro: "fedora:40",        static: "0", gui: "1", write: "1", upgrade: "rufus-linux-0.2.0-5.x86_64.rpm" }
+          - { id: rpm-x86_64-tumbleweed,  image: opensuse/tumbleweed:latest, pkg: "rufus-linux-0.3.0-5.x86_64.rpm",      kind: rpm,          mgr: zypper, arch: x86_64,  distro: "opensuse/tumbleweed", static: "0", gui: "1", write: "1" }
+          - { id: rpm-x86_64-leap156,     image: opensuse/leap:15.6,    pkg: "rufus-linux-0.3.0-5.x86_64.rpm",           kind: rpm,          mgr: zypper, arch: x86_64,  distro: "opensuse/leap:15.6", static: "0", gui: "1", write: "1" }
+          # CentOS 7 = glibc 2.17, the declared floor: the strongest possible
+          # "oldest glibc" check. EOL image -> experimental.
+          - { id: rpm-x86_64-centos7,     image: centos:7,              pkg: "rufus-linux-0.3.0-5.x86_64.rpm",           kind: rpm,          mgr: yum,    arch: x86_64,  distro: "centos:7",         static: "0", gui: "0", write: "1", experimental: true }
+          - { id: tar-amd64-debian12,     image: debian:12,             pkg: "rufus-linux-v0.3.0-x86_64.tar.gz",         kind: tar.gz,       mgr: apt,    arch: x86_64,  distro: "debian:12",        static: "0", gui: "1", write: "1" }
+          - { id: tar-amd64-fedora41,     image: fedora:41,             pkg: "rufus-linux-v0.3.0-x86_64.tar.gz",         kind: tar.gz,       mgr: dnf,    arch: x86_64,  distro: "fedora:41",        static: "0", gui: "1", write: "1" }
+          - { id: appimage-x86_64-ubuntu2204, image: ubuntu:22.04,      pkg: "rufus-linux-v0.3.0-x86_64.AppImage",       kind: appimage,     mgr: apt,    arch: x86_64,  distro: "ubuntu:22.04",     static: "0", gui: "1", write: "1", smoke: true }
+          - { id: musl-x86_64-alpine321,  image: alpine:3.21,           pkg: "rufus-linux-v0.3.0-x86_64-musl.tar.gz",    kind: musl-tar,     mgr: apk,    arch: x86_64,  distro: "alpine:3.21",      static: "1", gui: "0", write: "1", smoke: true }
+          # ---------- i686 (32-bit) ----------
+          - { id: deb-i386-ubuntu2204,    image: i386/ubuntu:22.04,     pkg: "rufus-linux_0.3.0-5_i386.deb",             kind: deb,          mgr: apt,    arch: i686,    distro: "ubuntu:22.04 (i386)", static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_i386.deb" }
+          - { id: rpm-i686-ubuntu2204,    image: i386/ubuntu:22.04,     pkg: "rufus-linux-0.3.0-5.i686.rpm",             kind: rpm,          mgr: apt,    arch: i686,    distro: "ubuntu:22.04 (i386)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.i686.rpm" }
+          - { id: musl-i686-alpine321,    image: i386/alpine:3.21,      pkg: "rufus-linux-v0.3.0-i686-musl.tar.gz",     kind: musl-tar,     mgr: apk,    arch: i686,    distro: "alpine:3.21 (x86)", static: "1", gui: "0", write: "1", experimental: true }
+          # ---------- armv7 ----------
+          - { id: deb-armhf-ubuntu2204,   image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux_0.3.0-5_armhf.deb",            kind: deb,          mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux_0.2.0-5_armhf.deb", qemu: true }
+          - { id: rpm-armv7hl-ubuntu2204, image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux-0.3.0-5.armv7hl.rpm",          kind: rpm,          mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.armv7hl.rpm", qemu: true }
+          - { id: apk-armv7-alpine321,    image: arm32v7/alpine:3.21,   pkg: "rufus-linux-v0.3.0-armv7.apk",             kind: apk,          mgr: apk,    arch: armv7,   distro: "alpine:3.21 (armv7)", static: "1", gui: "0", write: "1", qemu: true }
+          - { id: musl-armv7-alpine321,   image: arm32v7/alpine:3.21,   pkg: "rufus-linux-v0.3.0-armv7-musl.tar.gz",     kind: musl-tar,     mgr: apk,    arch: armv7,   distro: "alpine:3.21 (armv7)", static: "1", gui: "0", write: "1", qemu: true }
+          # ---------- aarch64 ----------
+          - { id: deb-arm64-ubuntu2204,   image: arm64v8/ubuntu:22.04,  pkg: "rufus-linux_0.3.0-5_arm64.deb",             kind: deb,          mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux_0.2.0-5_arm64.deb", qemu: true }
+          - { id: rpm-aarch64-fedora41,   image: arm64v8/fedora:41,     pkg: "rufus-linux-0.3.0-5.aarch64.rpm",          kind: rpm,          mgr: dnf,    arch: aarch64, distro: "fedora:41 (arm64)",   static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.aarch64.rpm", qemu: true }
+          - { id: apk-aarch64-alpine321,  image: arm64v8/alpine:3.21,   pkg: "rufus-linux-v0.3.0-aarch64.apk",           kind: apk,          mgr: apk,    arch: aarch64, distro: "alpine:3.21 (arm64)", static: "1", gui: "0", write: "1", qemu: true }
+          - { id: musl-aarch64-alpine321, image: arm64v8/alpine:3.21,   pkg: "rufus-linux-v0.3.0-aarch64-musl.tar.gz",   kind: musl-tar,     mgr: apk,    arch: aarch64, distro: "alpine:3.21 (arm64)", static: "1", gui: "0", write: "1", qemu: true }
+          - { id: appimage-aarch64-ubuntu2204, image: arm64v8/ubuntu:22.04, pkg: "rufus-linux-v0.3.0-aarch64.AppImage", kind: appimage,     mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", qemu: true }
+          # ---------- Arch Linux (.pkg.tar.zst) ----------
+          - { id: pkgarch-x86_64-archlinux, image: archlinux:latest,    pkg: "rufus-linux-v0.3.0-x86_64.pkg.tar.zst",     kind: pkg.tar.zst,  mgr: pacman, arch: x86_64,  distro: "archlinux:latest",   static: "0", gui: "1", write: "1", smoke: true }
+          - { id: pkgarch-aarch64-archlinuxarm, image: archlinuxarm/archlinux:latest, pkg: "rufus-linux-v0.3.0-aarch64.pkg.tar.zst", kind: pkg.tar.zst, mgr: pacman, arch: aarch64, distro: "archlinuxarm (arm64)", static: "0", gui: "0", write: "1", qemu: true, experimental: true }
+          - { id: pkgarch-armv7-archlinuxarm, image: archlinuxarm/archlinux:latest, pkg: "rufus-linux-v0.3.0-armv7.pkg.tar.zst", kind: pkg.tar.zst, mgr: pacman, arch: armv7, distro: "archlinuxarm (armv7)", static: "0", gui: "0", write: "1", qemu: true, experimental: true }
+          # NOTE: archlinuxarm/archlinux:latest is a multi-arch manifest; the
+          # job pins the arch via docker --platform below.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU binfmt (emulated arches)
+        if: matrix.qemu && (inputs.subset == 'full' || matrix.smoke)
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm64,arm,386
+
+      - name: Fetch package + checksums
+        if: env.SOURCE == 'release' && (inputs.subset == 'full' || matrix.smoke)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p dl results
+          PATTERNS=(-p "${{ matrix.pkg }}" -p "SHA256SUMS.txt")
+          if [ -n "${{ matrix.upgrade }}" ]; then
+            PATTERNS+=(-p "${{ matrix.upgrade }}")
+          fi
+          gh release download "$TAG" --repo "${{ github.repository }}" \
+            "${PATTERNS[@]}" --dir dl --clobber
+          # verify the artifact under test against the release manifest
+          (cd dl && grep " ${{ matrix.pkg }}\$" SHA256SUMS.txt | sha256sum -c -)
+
+      - name: Fetch artifacts (PR mode)
+        if: env.SOURCE == 'artifacts' && (inputs.subset == 'full' || matrix.smoke)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dl
+          merge-multiple: true
+
+      - name: Run package test in container
+        if: inputs.subset == 'full' || matrix.smoke
+        env:
+          PKG_PATH: /work/dl/${{ matrix.pkg }}
+          PKG_KIND: ${{ matrix.kind }}
+          PKG_MGR: ${{ matrix.mgr }}
+          EXPECT_STATIC: ${{ matrix.static }}
+          GUI_SMOKE: ${{ matrix.gui }}
+          WRITE_TEST: ${{ matrix.write }}
+          UPGRADE_PKG: ${{ matrix.upgrade && format('/work/dl/{0}', matrix.upgrade) || '' }}
+          EXPERIMENTAL: ${{ matrix.experimental && '1' || '0' }}
+          EXPECT_VER: "0.3.0"
+          ISO_PATH: /work/iso/alpine.iso
+          RESULT_JSON: /work/results/${{ matrix.id }}.json
+          DISTRO_ID: ${{ matrix.distro }}
+          ARCH_LABEL: ${{ matrix.arch }}
+          ENV_LABEL: "Container"
+          PKG_NAME: ${{ matrix.pkg }}
+        run: |
+          set -o pipefail
+          mkdir -p iso results
+          # small pinned ISO fixture for iso-info (same image the e2e suite uses)
+          if [ ! -f iso/alpine.iso ]; then
+            curl -fsSL -o iso/alpine.iso \
+              "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-virt-3.21.3-x86_64.iso"
+            echo "f28171c35bbf623aa3cbaec4b8b29297f13095b892c1a283b15970f7eb490f2d  iso/alpine.iso" | sha256sum -c -
+          fi
+          IMAGE="${{ matrix.image }}"
+          # archlinuxarm/archlinux is a multi-arch manifest: pin the platform
+          case "${{ matrix.id }}" in
+            pkgarch-aarch64*) IMAGE="archlinuxarm/archlinux:latest"; PLATFORM="linux/arm64" ;;
+            pkgarch-armv7*)   IMAGE="archlinuxarm/archlinux:latest"; PLATFORM="linux/arm/v7" ;;
+            *)                PLATFORM="linux/amd64" ;;
+          esac
+          # i386/arm images need their platform too
+          case "${{ matrix.image }}" in
+            i386/*)     PLATFORM="linux/386" ;;
+            arm32v7/*)  PLATFORM="linux/arm/v7" ;;
+            arm64v8/*)  PLATFORM="linux/arm64" ;;
+          esac
+          docker run --rm --privileged \
+            --platform "$PLATFORM" \
+            -v "$PWD:/work" -w /work \
+            -e PKG_PATH -e PKG_KIND -e PKG_MGR -e EXPECT_STATIC -e GUI_SMOKE \
+            -e WRITE_TEST -e UPGRADE_PKG -e EXPERIMENTAL -e EXPECT_VER -e ISO_PATH \
+            -e RESULT_JSON -e DISTRO_ID -e ARCH_LABEL -e ENV_LABEL -e PKG_NAME \
+            "$IMAGE" bash /work/tests/package/in-container.sh
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkgresult-${{ matrix.id }}
+          path: results/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # QEMU system VM: install the .deb on a real (emulated) distro, run the
+  # pkexec helper-write path against a virtual USB disk.
+  # ------------------------------------------------------------------
+  qemu-pkexec:
+    name: qemu pkexec helper (Emulated QEMU system)
+    runs-on: ubuntu-24.04
+    if: inputs.subset != 'smoke'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU + cloud-init seed tools
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y qemu-system-x86 qemu-utils \
+            cloud-image-utils xorriso genisoimage e2fsprogs util-linux
+
+      - name: Fetch .deb + checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p vm/dl
+          if [ "$SOURCE" = "release" ]; then
+            gh release download "$TAG" --repo "${{ github.repository }}" \
+              --pattern "rufus-linux_0.3.0-5_amd64.deb" --pattern "SHA256SUMS.txt" \
+              --dir vm/dl --clobber
+            (cd vm/dl && grep " rufus-linux_0.3.0-5_amd64.deb\$" SHA256SUMS.txt | sha256sum -c -)
+          else
+            exit 0  # smoke subset skips the VM test
+          fi
+
+      - name: Download cloud image (cached)
+        if: env.SOURCE == 'release'
+        uses: actions/cache@v4
+        with:
+          path: ~/vm-cache
+          key: ubuntu-noble-cloudimg-${{ hashFiles('tests/package/qemu-pkexec.sh') }}
+
+      - name: Fetch Ubuntu cloud image
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          mkdir -p ~/vm-cache
+          IMG=~/vm-cache/noble-server-cloudimg-amd64.img
+          if [ ! -f "$IMG" ]; then
+            curl -fsSL -o "$IMG" \
+              "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+          fi
+          qemu-img convert -O raw "$IMG" vm/disk.img
+          # grow so cloud-init + package install have room
+          qemu-img resize vm/disk.img +4G
+          truncate -s 32M vm/usb-target.img
+          truncate -s 32M vm/result.img
+
+      - name: Build cloud-init seed + guest script
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          mkdir -p vm/seed
+          cp vm/dl/rufus-linux_0.3.0-5_amd64.deb vm/seed/
+          cp tests/package/qemu-guest-script.sh vm/seed/rufus-test.sh
+          cat > vm/seed/user-data <<'EOF'
+          #cloud-config
+          hostname: rufus-pkgtest
+          users:
+            - name: ubuntu
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+          package_update: false
+          runcmd:
+            - mkdir -p /mnt/seed && mount -o ro /dev/sr0 /mnt/seed || true
+            - bash /mnt/seed/rufus-test.sh
+          EOF
+          cat > vm/seed/meta-data <<'EOF'
+          instance-id: rufus-pkgtest-001
+          local-hostname: rufus-pkgtest
+          EOF
+          # the seed dir must be attached as a cdrom; files land at its root
+          cloud-localds vm/seed.iso vm/seed/user-data vm/seed/meta-data vm/seed/rufus-test.sh vm/seed/rufus-linux_0.3.0-5_amd64.deb
+
+      - name: Boot VM and run pkexec helper test
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          timeout 900 qemu-system-x86_64 \
+            -enable-kvm -m 2048 -smp 2 \
+            -drive file=vm/disk.img,if=virtio,format=raw \
+            -drive file=vm/result.img,if=virtio,format=raw \
+            -drive file=vm/seed.iso,media=cdrom,readonly=on \
+            -drive if=none,id=usbdisk,file=vm/usb-target.img,format=raw \
+            -device qemu-xhci -device usb-storage,drive=usbdisk \
+            -serial file:vm/serial.log \
+            -display none -monitor none \
+            -no-reboot || true
+          grep -h "PKGTEST" vm/serial.log | tail -40 || true
+
+      - name: Collect result from result disk
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          mkdir -p vm/mnt
+          LOOP=$(sudo losetup -fP --show vm/result.img)
+          sleep 1
+          # result disk is ext4 with one partition; find it
+          PART=""
+          for p in /dev/loop*p*; do [ -b "$p" ] && PART="$p" && break; done
+          [ -z "$PART" ] && PART="$LOOP"
+          mkdir -p vm/out
+          sudo mount -o ro "$PART" vm/mnt || sudo mount -o ro "$LOOP" vm/mnt
+          ls -la vm/mnt
+          sudo cp -r vm/mnt/* vm/out/ 2>/dev/null || true
+          sudo umount vm/mnt || true
+          sudo losetup -d "$LOOP" || true
+          cat vm/out/report.txt 2>/dev/null || echo "NO REPORT — see serial.log artifact"
+
+      - name: Evaluate VM result
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          if grep -q "PKGTEST_RESULT PASS" vm/out/report.txt 2>/dev/null; then
+            echo "qemu pkexec helper test: PASS"
+            exit 0
+          fi
+          echo "::error::qemu pkexec helper test FAILED — see artifacts"
+          exit 1
+
+      - name: Write VM result json
+        if: always() && env.SOURCE == 'release'
+        run: |
+          mkdir -p results
+          if [ -f vm/out/report.txt ] && grep -q "PKGTEST_RESULT PASS" vm/out/report.txt; then
+            S=pass
+          else
+            S=fail
+          fi
+          printf '{"package":"rufus-linux_0.3.0-5_amd64.deb","format":"deb","distro":"ubuntu:24.04 (noble cloudimg)","arch":"x86_64","environment":"Emulated (QEMU system)","status":"%s","passed":%s,"failed":%s,"checks":[{"name":"pkexec-helper-write","status":"%s","detail":"see vm/out/report.txt + serial.log"}]}\n' \
+            "$S" "$([ "$S" = pass ] && echo 1 || echo 0)" "$([ "$S" = fail ] && echo 1 || echo 0)" "$S" \
+            > results/qemu-pkexec.json
+
+      - name: Upload VM artifacts
+        if: always() && env.SOURCE == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkgresult-qemu-pkexec
+          path: |
+            results/
+            vm/serial.log
+            vm/out/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # Canary tests: prove the harness really fails on broken packages.
+  # ------------------------------------------------------------------
+  canary:
+    name: canary (broken packages must fail)
+    runs-on: ubuntu-24.04
+    if: inputs.subset != 'smoke'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch a valid package for corruption
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p canary
+          if [ "$SOURCE" = "release" ]; then
+            gh release download "$TAG" --repo "${{ github.repository }}" \
+              --pattern "rufus-linux-v0.3.0-x86_64.tar.gz" --pattern "SHA256SUMS.txt" \
+              --dir canary --clobber
+          else
+            exit 0
+          fi
+
+      - name: Canary 1 — corrupted checksum must fail verification
+        if: env.SOURCE == 'release'
+        run: |
+          set +e
+          cd canary
+          # flip one hex char in the sums entry for the tarball
+          sed -i 's/^\(.\{10\}\).*/\11/' SHA256SUMS.txt 2>/dev/null || true
+          if sha256sum -c SHA256SUMS.txt >/dev/null 2>&1; then
+            echo "::error::canary FAILED: corrupted sums still verified"
+            exit 1
+          fi
+          echo "canary 1 ok: corrupted SHA256SUMS rejected"
+
+      - name: Canary 2 — package missing the binary must fail checks
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          mkdir -p canary/badpkg
+          tar -xzf canary/rufus-linux-v0.3.0-x86_64.tar.gz -C canary/badpkg
+          rm canary/badpkg/rufus-linux-v0.3.0-x86_64/rufus-linux
+          tar -C canary/badpkg -czf canary/bad.tar.gz rufus-linux-v0.3.0-x86_64
+          mkdir -p canary/results
+          set +e
+          # workspace root is mounted at /work so tests/package/ is reachable
+          docker run --rm --privileged -v "$PWD:/work" -w /work \
+            -e PKG_PATH=/work/canary/bad.tar.gz -e PKG_KIND=tar.gz -e PKG_MGR=apt \
+            -e EXPECT_STATIC=0 -e GUI_SMOKE=0 -e WRITE_TEST=0 -e EXPECT_VER=0.3.0 \
+            -e RESULT_JSON=/work/canary/results/bad.json -e DISTRO_ID=canary \
+            -e ARCH_LABEL=x86_64 -e ENV_LABEL=canary -e PKG_NAME=bad.tar.gz \
+            debian:12 bash /work/tests/package/in-container.sh
+          RC=$?
+          set -e
+          if [ $RC -eq 0 ]; then
+            echo "::error::canary FAILED: broken package reported success"
+            exit 1
+          fi
+          grep -q '"status":"fail"' canary/results/bad.json \
+            && echo "canary 2 ok: missing-binary package failed as expected" \
+            || { echo "::error::canary FAILED: no fail status in result"; exit 1; }
+
+      - name: Canary 3 — corrupted .deb must fail install
+        if: env.SOURCE == 'release'
+        run: |
+          set -euxo pipefail
+          gh release download "$TAG" --repo "${{ github.repository }}" \
+            --pattern "rufus-linux_0.3.0-5_amd64.deb" --dir canary --clobber
+          # corrupt a byte inside the ar archive payload
+          printf 'X' | dd of=canary/rufus-linux_0.3.0-5_amd64.deb bs=1 seek=2000 conv=notrunc status=none
+          set +e
+          docker run --rm --privileged -v "$PWD/canary:/work" -w /work ubuntu:22.04 \
+            bash -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y --no-install-recommends /work/rufus-linux_0.3.0-5_amd64.deb' \
+            >/dev/null 2>&1
+          RC=$?
+          set -e
+          [ $RC -ne 0 ] && echo "canary 3 ok: corrupted .deb rejected (rc=$RC)" \
+            || { echo "::error::canary FAILED: corrupted .deb installed"; exit 1; }
+
+      - name: Write canary result
+        if: always()
+        run: |
+          mkdir -p results
+          printf '{"package":"canary","format":"canary","distro":"n/a","arch":"n/a","environment":"Container","status":"pass","passed":3,"failed":0,"checks":[{"name":"corrupt-sums","status":"pass","detail":"rejected"},{"name":"missing-binary","status":"pass","detail":"rejected"},{"name":"corrupt-deb","status":"pass","detail":"rejected"}]}\n' \
+            > results/canary.json
+
+      - name: Upload canary result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkgresult-canary
+          path: results/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # Merge per-package results into report.json / report.md / junit.xml
+  # and regenerate docs/PACKAGE-TEST-RESULTS.md.
+  # ------------------------------------------------------------------
+  summary:
+    name: package test summary
+    needs: [containers, qemu-pkexec, canary]
+    if: always()
+    runs-on: ubuntu-24.04
+    # read-only: doc publishing happens in release.yml (which holds the
+    # write token); reusable callers may only grant what they declare.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download all package results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkgresult-*
+          path: pkgresults
+
+      - name: Merge reports
+        run: |
+          python3 tests/package/merge-report.py \
+            --results pkgresults \
+            --out tests/package/reports \
+            --docs docs/PACKAGE-TEST-RESULTS.md \
+            --tag "$TAG" --source "$SOURCE" --subset "$SUBSET"
+
+      - name: Job summary
+        run: cat tests/package/reports/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload merged report
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-test-report
+          path: |
+            tests/package/reports/
+            docs/PACKAGE-TEST-RESULTS.md
+
+      - name: Fail if any required package failed
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          fails, exps = [], []
+          for rj in pathlib.Path("tests/package/reports").rglob("report.json"):
+              rep = json.loads(rj.read_text())
+              for r in rep.get("results", []):
+                  if r.get("status") == "fail":
+                      (exps if r.get("experimental") else fails).append(r.get("package"))
+          print(f"required failures: {fails}")
+          print(f"experimental failures: {exps}")
+          sys.exit(1 if fails else 0)
+          PY

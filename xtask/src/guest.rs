@@ -128,6 +128,7 @@ mount -t devtmpfs none /dev
 # load the drivers the scenario disks need (modules ship in /lib/modules)
 for m in scsi_mod sd_mod sr_mod cdrom ata_piix usb_storage xhci_hcd xhci_pci \
          nvme nvme_core virtio_blk loop ext4 vfat exfat ntfs3 isofs \
+         nls_iso8859-1 nls_cp437 \
          fuse dm_mod; do
   if modprobe "$m" 2>/tmp/modprobe.err; then
     echo "E2E::MOD $m ok"
@@ -158,13 +159,13 @@ pub fn ensure_initramfs(cache_dir: &Path, rufus_bin: &Path) -> Result<PathBuf> {
     let krel = kernel_release()?;
     let out = cache_dir.join(format!("initramfs-{krel}.cpio"));
     let stamp = cache_dir.join(format!("initramfs-{krel}.stamp"));
-    // v6: xhci_pci module + rufus binary fingerprint in the stamp so a
-    // rebuilt binary invalidates the cached initramfs
+    // v8: decompress .ko.zst modules for busybox modprobe + nls charset
+    // modules + rufus binary fingerprint in the stamp
     let bin_fp = fs::metadata(rufus_bin)
         .and_then(|m| m.modified())
         .map(|t| format!("{t:?}"))
         .unwrap_or_default();
-    let stamp_data = format!("v6\n{krel}\n{}\n{bin_fp}\n", rufus_bin.display());
+    let stamp_data = format!("v8\n{krel}\n{}\n{bin_fp}\n", rufus_bin.display());
     if out.exists()
         && stamp.exists()
         && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_data.as_str())
@@ -202,6 +203,7 @@ pub fn ensure_initramfs(cache_dir: &Path, rufus_bin: &Path) -> Result<PathBuf> {
     let modules_src = PathBuf::from(format!("/lib/modules/{krel}"));
     if modules_src.exists() {
         copy_tree(&modules_src, &root.join("lib/modules").join(&krel))?;
+        decompress_zstd_modules(&root.join("lib/modules").join(&krel))?;
     } else {
         bail!(
             "kernel modules for {krel} not found at {}",
@@ -270,6 +272,72 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Newer runner kernels ship modules zstd-compressed (`.ko.zst`). The
+/// busybox `modprobe` inside the guest only understands gzip, so it
+/// passes the compressed bytes to the kernel which rejects them with
+/// "invalid module format". Decompress every `.ko.zst` to `.ko` here on
+/// the host and point the text `modules.dep` index at the new names
+/// (busybox does not read the binary `modules.dep.bin`).
+fn decompress_zstd_modules(modules_dir: &Path) -> Result<()> {
+    let mut zst = vec![];
+    collect_suffix(modules_dir, ".ko.zst", &mut zst)?;
+    if zst.is_empty() {
+        return Ok(());
+    }
+    for f in &zst {
+        let plain = f.with_extension(""); // strips ".zst" -> ".ko"
+        let out = Command::new("zstd")
+            .args(["-d", "-f", "--rm"])
+            .arg(f)
+            .arg("-o")
+            .arg(&plain)
+            .output()
+            .context("running zstd -d on kernel module")?;
+        if !out.status.success() {
+            bail!(
+                "zstd -d {} failed: {}",
+                f.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    // rewrite the depmod text index so modprobe finds the .ko files
+    // (busybox reads modules.dep, not the binary modules.dep.bin)
+    for cand in find_files(modules_dir, "modules.dep") {
+        if let Ok(txt) = fs::read_to_string(&cand) {
+            fs::write(&cand, txt.replace(".ko.zst", ".ko"))?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_suffix(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.is_dir() {
+            collect_suffix(&p, suffix, out)?;
+        } else if p.to_string_lossy().ends_with(suffix) {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+fn find_files(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut v = vec![];
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                v.extend(find_files(&p, name));
+            } else if p.file_name().map(|n| n == name).unwrap_or(false) {
+                v.push(p);
+            }
+        }
+    }
+    v
 }
 
 /// Write a newc-format cpio archive (uncompressed) of `root`.

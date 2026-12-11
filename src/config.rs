@@ -214,6 +214,11 @@ pub fn ctime_now() -> String {
 mod tests {
     use super::*;
 
+    /// Serializes tests that read or mutate the process environment /
+    /// real config dir — cargo runs tests in threads, so an env switch in
+    /// one test must not race a load() in another.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn settings_roundtrip() {
         let mut s = Settings {
@@ -346,6 +351,7 @@ mod tests {
     #[test]
     fn load_falls_back_to_defaults() {
         // load() must never panic on missing/corrupt files
+        let _g = ENV_LOCK.lock().unwrap();
         let s = load();
         assert_eq!(s.label, "RUFUS");
     }
@@ -355,6 +361,7 @@ mod tests {
     /// this binary reads the config dir, so the env switch is safe.
     #[test]
     fn save_load_roundtrip_in_temp_config_dir() {
+        let _g = ENV_LOCK.lock().unwrap();
         let tmp = std::env::temp_dir().join(format!("rufus-linux-test-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let old = std::env::var_os("XDG_CONFIG_HOME");
