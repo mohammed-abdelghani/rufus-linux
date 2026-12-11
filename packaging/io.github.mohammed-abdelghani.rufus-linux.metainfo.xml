@@ -31,6 +31,21 @@
     <mediatype>application/x-iso9660-image</mediatype>
   </provides>
   <releases>
+    <release version="0.3.0" date="2026-12-11">
+      <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.3.0</url>
+      <description>
+        <p>Packaging and testing release: new package formats, per-package test gates, and a hardened pkexec write path.</p>
+        <ul>
+          <li>Static musl tarballs and an Alpine .apk (CLI-only builds)</li>
+          <li>Arch Linux .pkg.tar.zst plus an AUR-ready PKGBUILD</li>
+          <li>AppImage packages for x86_64 and aarch64</li>
+          <li>Every package is installed and smoke-tested in its target distro before the release is published</li>
+          <li>SHA-256 and SHA-512 checksum manifests plus build-provenance attestations</li>
+          <li>GUI writes now run in a pkexec-elevated helper-write child; the GUI stays unprivileged</li>
+          <li>End-to-end QEMU test suite with published reports</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-09">
       <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.2.0</url>
       <description>

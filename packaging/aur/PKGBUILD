@@ -1,0 +1,65 @@
+# AUR-ready PKGBUILD for rufus-linux.
+#
+# This packages the prebuilt glibc binary tarball attached to the GitHub
+# release (the same bytes the .deb/.rpm are built from). It is NOT
+# auto-published to the AUR; copy this directory to the AUR yourself.
+#
+# Integrity: makepkg cannot embed the tarball hash ahead of time (the
+# hash only exists once the release is built), so prepare() verifies the
+# downloaded tarball against the release's own SHA256SUMS.txt — the same
+# trust domain as the asset itself. AUR maintainers may pin real hashes
+# in sha256sums after the first release.
+
+pkgname=rufus-linux
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Rufus-compatible bootable USB creator for Linux"
+arch=('x86_64' 'aarch64' 'armv7h')
+url="https://github.com/mohammed-abdelghani/rufus-linux"
+license=('GPL-3.0-only')
+depends=('glibc' 'libx11' 'libxcb')
+optdepends=(
+    'wimtools: Windows image (install.wim) splitting for Windows To Go'
+    'ntfs-3g: NTFS read/write support'
+    'exfatprogs: exFAT support'
+    'curl: official ISO downloads'
+    'zenity: desktop file-picker dialogs (kdialog/yad also work)'
+    'ttf-dejavu: UI font'
+)
+# i686 is intentionally absent: Arch Linux no longer ships 32-bit packages.
+
+case "$CARCH" in
+    x86_64)  _asset_arch=x86_64 ;;
+    aarch64) _asset_arch=aarch64 ;;
+    armv7h)  _asset_arch=armv7 ;;
+    *)       error "unsupported CARCH: $CARCH" ;;
+esac
+
+source=(
+    "rufus-linux-v${pkgver}-${_asset_arch}.tar.gz"
+    "SHA256SUMS.txt"
+    "rufus-linux.desktop::https://github.com/mohammed-abdelghani/rufus-linux/raw/refs/tags/v${pkgver}/packaging/io.github.mohammed-abdelghani.rufus-linux.desktop"
+    "rufus-linux.png::https://github.com/mohammed-abdelghani/rufus-linux/raw/refs/tags/v${pkgver}/packaging/rufus-linux.png"
+    "rufus-linux.metainfo.xml::https://github.com/mohammed-abdelghani/rufus-linux/raw/refs/tags/v${pkgver}/packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml"
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+prepare() {
+    # verify the payload against the release checksum manifest
+    grep "rufus-linux-v${pkgver}-${_asset_arch}.tar.gz\$" "$srcdir/SHA256SUMS.txt" \
+        | (cd "$srcdir" && sha256sum -c -)
+    tar -xzf "$srcdir/rufus-linux-v${pkgver}-${_asset_arch}.tar.gz" -C "$srcdir"
+}
+
+package() {
+    local _src="$srcdir/rufus-linux-v${pkgver}-${_asset_arch}"
+    install -Dm755 "$_src/rufus-linux" "$pkgdir/usr/bin/rufus-linux"
+    install -Dm644 "$_src/LICENSE" "$pkgdir/usr/share/licenses/rufus-linux/LICENSE"
+    install -Dm644 "$_src/README.md" "$pkgdir/usr/share/doc/rufus-linux/README.md"
+    install -Dm644 "$srcdir/rufus-linux.desktop" \
+        "$pkgdir/usr/share/applications/io.github.mohammed-abdelghani.rufus-linux.desktop"
+    install -Dm644 "$srcdir/rufus-linux.png" \
+        "$pkgdir/usr/share/icons/hicolor/64x64/apps/rufus-linux.png"
+    install -Dm644 "$srcdir/rufus-linux.metainfo.xml" \
+        "$pkgdir/usr/share/metainfo/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml"
+}

@@ -1,0 +1,45 @@
+# APKBUILD for rufus-linux (Alpine Linux, musl).
+#
+# Packages the static musl tarball attached to the GitHub release. The musl
+# build is CLI-only: the GUI's X11 backend (softbuffer -> tiny-xlib) needs
+# libX11 at runtime and cannot be statically linked, so this package ships
+# no desktop entry — see docs/PACKAGING.md.
+#
+# Built in CI inside an alpine container with abuild; also usable directly
+# with `abuild` on Alpine.
+
+pkgname=rufus-linux
+pkgver=0.3.0
+pkgrel=0
+pkgdesc="Rufus-compatible bootable USB creator for Linux (static musl build, CLI-only)"
+url="https://github.com/mohammed-abdelghani/rufus-linux"
+arch="x86_64 aarch64 armv7 x86"
+license="GPL-3.0-only"
+# The binary is fully static (musl, no GUI): no runtime dependencies.
+depend=""
+options="!check !strip"
+
+case "$CARCH" in
+    x86) _asset_arch=i686 ;;
+    *)   _asset_arch=$CARCH ;;
+esac
+
+source="rufus-linux-v${pkgver}-${_asset_arch}-musl.tar.gz"
+
+prepare() {
+    # verify against the release checksum manifest when it is present in
+    # the build directory (CI always provides it; manual abuild users can
+    # drop SHA256SUMS.txt next to the tarball)
+    if [ -f "$srcdir/SHA256SUMS.txt" ]; then
+        grep "rufus-linux-v${pkgver}-${_asset_arch}-musl.tar.gz\$" \
+            "$srcdir/SHA256SUMS.txt" | (cd "$srcdir" && sha256sum -c -)
+    fi
+    tar -xzf "$srcdir/rufus-linux-v${pkgver}-${_asset_arch}-musl.tar.gz" -C "$srcdir"
+}
+
+package() {
+    local _src="$srcdir/rufus-linux-v${pkgver}-${_asset_arch}-musl"
+    install -Dm755 "$_src/rufus-linux" "$pkgdir/usr/bin/rufus-linux"
+    install -Dm644 "$_src/LICENSE" "$pkgdir/usr/share/licenses/rufus-linux/LICENSE"
+    install -Dm644 "$_src/README.md" "$pkgdir/usr/share/doc/rufus-linux/README.md"
+}
