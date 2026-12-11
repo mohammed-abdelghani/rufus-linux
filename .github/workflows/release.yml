@@ -37,7 +37,7 @@ jobs:
   # generate SHA256SUMS.txt + SHA512SUMS.txt over the FINAL files.
   collect:
     name: collect assets + checksums
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build
     outputs:
       asset_count: ${{ steps.sum.outputs.count }}
@@ -86,7 +86,7 @@ jobs:
   # `cosign verify-blob` can check against the public Fulcio root.
   sign-checksums:
     name: sign SHA256SUMS (cosign keyless)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: collect
     steps:
       - uses: actions/download-artifact@v4
@@ -114,7 +114,7 @@ jobs:
   # SLSA-style build provenance for every asset.
   attest:
     name: attest build provenance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: collect
     steps:
       - uses: actions/download-artifact@v4
@@ -131,7 +131,7 @@ jobs:
   # the per-package tests exercise the EXACT published bytes.
   draft:
     name: create draft release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [collect, sign-checksums]
     steps:
       - uses: actions/download-artifact@v4
@@ -184,7 +184,7 @@ jobs:
   # token, so it lives here rather than inside package-tests.yml.
   publish-docs:
     name: publish package-test docs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: package-tests
     if: success() && github.event_name == 'push'
     permissions:
@@ -222,7 +222,7 @@ jobs:
 
   publish:
     name: publish release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [build, collect, sign-checksums, attest, draft, package-tests, e2e-gate]
     steps:
       - name: Publish the draft release
@@ -247,7 +247,7 @@ jobs:
   # issue so the failure is visible instead of silent.
   notify-failure:
     name: report release failure
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [collect, sign-checksums, attest, draft, package-tests, e2e-gate]
     if: failure()
     steps:

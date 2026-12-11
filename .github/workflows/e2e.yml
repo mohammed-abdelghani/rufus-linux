@@ -55,7 +55,7 @@ env:
 jobs:
   e2e:
     name: e2e (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -186,7 +186,7 @@ jobs:
     name: e2e summary + docs
     needs: e2e
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write

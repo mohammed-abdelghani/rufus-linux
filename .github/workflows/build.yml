@@ -30,7 +30,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.slug }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -392,7 +392,7 @@ jobs:
   # variant for AUR; this prebuilt variant is generated inline.
   arch-pkg:
     name: arch pkg.tar.zst
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build
     steps:
       - uses: actions/checkout@v4
@@ -454,7 +454,7 @@ jobs:
   # apk is honestly CLI-only, same as the musl tarballs.
   apk-pkg:
     name: alpine apk
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build
     steps:
       - uses: actions/checkout@v4
@@ -509,7 +509,7 @@ jobs:
   # appimagetool, so the runtime bytes are hash-pinned.
   appimage:
     name: appimage x86_64+aarch64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build
     steps:
       - uses: actions/checkout@v4

@@ -61,7 +61,7 @@ jobs:
   # ------------------------------------------------------------------
   containers:
     name: pkg ${{ matrix.id }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # smoke subset = representative packages only (PR gate); full = release
     # gate. matrix.* is not allowed in job-level `if`, so the filter is
     # applied per-step below.
@@ -201,7 +201,7 @@ jobs:
   # ------------------------------------------------------------------
   qemu-pkexec:
     name: qemu pkexec helper (Emulated QEMU system)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: inputs.subset != 'smoke'
     steps:
       - uses: actions/checkout@v4
@@ -351,7 +351,7 @@ jobs:
   # ------------------------------------------------------------------
   canary:
     name: canary (broken packages must fail)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: inputs.subset != 'smoke'
     steps:
       - uses: actions/checkout@v4
@@ -450,7 +450,7 @@ jobs:
     name: package test summary
     needs: [containers, qemu-pkexec, canary]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # read-only: doc publishing happens in release.yml (which holds the
     # write token); reusable callers may only grant what they declare.
     permissions:
