@@ -66,14 +66,21 @@ jobs:
           # regenerate them over the final file set below
           rm -f SHA256SUMS.txt SHA512SUMS.txt SHA256SUMS.txt.bundle
           ls -la
-          COUNT="$(find . -type f | wc -l)"
+          # generate the manifests outside the scanned directory: the
+          # output redirection creates the file while `find` is still
+          # scanning, so a manifest written in place can list itself and
+          # fail its own checksum
+          MANIFESTS="$(mktemp -d)"
+          find . -type f -printf '%P\n' | LC_ALL=C sort > "$MANIFESTS/files"
+          COUNT="$(wc -l < "$MANIFESTS/files")"
           [ "$COUNT" -gt 0 ]
           # standard sha256sum -c format, sorted by filename
-          find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
-          find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha512sum > SHA512SUMS.txt
+          xargs -a "$MANIFESTS/files" sha256sum > "$MANIFESTS/SHA256SUMS.txt"
+          xargs -a "$MANIFESTS/files" sha512sum > "$MANIFESTS/SHA512SUMS.txt"
           # self-check: what we ship is what we verified
-          sha256sum -c SHA256SUMS.txt
-          sha512sum -c SHA512SUMS.txt
+          sha256sum -c "$MANIFESTS/SHA256SUMS.txt"
+          sha512sum -c "$MANIFESTS/SHA512SUMS.txt"
+          mv "$MANIFESTS/SHA256SUMS.txt" "$MANIFESTS/SHA512SUMS.txt" .
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           cat SHA256SUMS.txt
 
