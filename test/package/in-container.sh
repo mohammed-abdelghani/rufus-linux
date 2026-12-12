@@ -11,7 +11,7 @@
 #   GUI_SMOKE      1 = run the GUI under Xvfb and require a clean start/exit
 #   WRITE_TEST     1 = real write to a disk image via --target-file + fsck
 #   UPGRADE_PKG    optional path to a previous-version package of same kind
-#   EXPECT_VER     expected `rufus-linux --version` payload (e.g. 0.3.0)
+#   EXPECT_VER     expected `rufus-linux --version` payload (e.g. 0.3.1)
 #   ISO_PATH       optional ISO fixture for `iso-info`
 #   RESULT_JSON    where to write the JSON result (mounted from the host)
 #   DISTRO_ID      distro label for the report (e.g. "ubuntu:24.04")

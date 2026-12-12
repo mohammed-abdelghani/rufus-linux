@@ -11,7 +11,7 @@
 # in sha256sums after the first release.
 
 pkgname=rufus-linux
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Rufus-compatible bootable USB creator for Linux"
 arch=('x86_64' 'aarch64' 'armv7h')

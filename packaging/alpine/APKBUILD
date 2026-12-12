@@ -9,7 +9,7 @@
 # with `abuild` on Alpine.
 
 pkgname=rufus-linux
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=0
 pkgdesc="Rufus-compatible bootable USB creator for Linux (static musl build, CLI-only)"
 url="https://github.com/mohammed-abdelghani/rufus-linux"

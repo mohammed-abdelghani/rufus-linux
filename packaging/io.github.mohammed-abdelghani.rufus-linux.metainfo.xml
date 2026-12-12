@@ -31,6 +31,18 @@
     <mediatype>application/x-iso9660-image</mediatype>
   </provides>
   <releases>
+    <release version="0.3.1" date="2026-12-12">
+      <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.3.1</url>
+      <description>
+        <p>GUI polish release: custom window chrome, centred widget text, and a reduced locale set.</p>
+        <ul>
+          <li>Custom caption bar (minimize/maximize/close, drag, double-click maximise) with a server-side-decoration fallback on Wayland</li>
+          <li>Button, combo and field labels are now vertically centred from real font metrics</li>
+          <li>Hebrew (he-IL) locale removed; 37 locales shipped</li>
+          <li>Test suites consolidated under test/</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-11">
       <url type="details">https://github.com/mohammed-abdelghani/rufus-linux/releases/tag/v0.3.0</url>
       <description>

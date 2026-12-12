@@ -125,12 +125,12 @@ only from `test/hardware-reports/*.json`.
 ```sh
 # inside a privileged container of the target distro
 docker run --rm --privileged -v "$PWD:/work" -w /work \
-  -e PKG_PATH=/work/rufus-linux_0.3.0-5_amd64.deb \
+  -e PKG_PATH=/work/rufus-linux_0.3.1-5_amd64.deb \
   -e PKG_KIND=deb -e PKG_MGR=apt -e EXPECT_STATIC=0 \
-  -e GUI_SMOKE=1 -e WRITE_TEST=1 -e EXPECT_VER=0.3.0 \
+  -e GUI_SMOKE=1 -e WRITE_TEST=1 -e EXPECT_VER=0.3.1 \
   -e RESULT_JSON=/work/result.json \
   -e DISTRO_ID=ubuntu -e ARCH_LABEL=amd64 -e ENV_LABEL=Container \
-  -e PKG_NAME=rufus-linux_0.3.0-5_amd64.deb \
+  -e PKG_NAME=rufus-linux_0.3.1-5_amd64.deb \
   ubuntu:24.04 bash /work/test/package/in-container.sh
 ```
 

@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-12
+
+### Changed
+
+- The GUI window now runs with client-side decorations: a custom 30px
+  caption bar with app icon/title, Windows-style minimize, maximize/
+  restore and close buttons (hover states, red close), drag-to-move,
+  and double-click maximise. On Wayland compositors that refuse CSD the
+  native server-side frame is kept automatically.
+- Button, combo and text-field labels are vertically centred using real
+  font metrics instead of fixed offsets, at any widget height.
+- The Hebrew (he-IL) locale is no longer shipped; the language list is
+  now 37 locales (English plus 36 translations). RTL locales are Arabic
+  and Persian. Saved he-IL settings fall back to English.
+- All test suites moved under `test/` (unit, e2e fixtures and goldens,
+  package scripts, hardware reports, and the `xtask` harness crate);
+  `./test/run` is the single test dispatcher.
+
+### Docs
+
+- Documentation updated for the caption bar, locale count, and the
+  `test/` layout; `scripts/check-docs.sh` passes.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
