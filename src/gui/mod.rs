@@ -3401,6 +3401,14 @@ impl<'a> Painter<'a> {
         self.layout(s, size, bold).1
     }
 
+    /// Vertically centred line box for `size` text inside `r`: returns the
+    /// top y to pass to `text` plus the line height, so labels stay centred
+    /// in buttons/combos/fields of any height.
+    fn centered_line(&self, r: Rect, size: f32) -> (f32, f32) {
+        let h = self.fonts.regular.font.as_scaled(size).height();
+        (r.y + (r.h - h).max(0.0) / 2.0, h)
+    }
+
     /// FIX(icons-svg): alpha-composite a premultiplied-RGBA bitmap (resvg
     /// output) over the framebuffer with the standard over operator.
     /// FIX(rtl): the anchor flips to the mirrored x minus the bitmap width;
@@ -5592,7 +5600,8 @@ impl App {
         // FIX(combo-clip): long device model names overflowed the box; fit
         // the label, leaving room for the 6px inset and the arrow zone
         let shown = fit_text(p, text, r.w - 26.0, 12.0);
-        p.text(r.x + 6.0, r.y + 5.0, &shown, 12.0, tcolor, false);
+        let (ty, _) = p.centered_line(r, 12.0);
+        p.text(r.x + 6.0, ty, &shown, 12.0, tcolor, false);
         // dropdown arrow — FIX(icons-svg): anti-aliased SVG chevron replaces
         // the stacked-rect triangle
         const CHEV_PX: u32 = 12;
@@ -5616,15 +5625,16 @@ impl App {
         p.frame(r, border);
         let tcolor = if enabled { TEXT } else { TEXT_DIS };
         let shown = fit_text(p, text, r.w - 12.0, 12.0);
-        p.text(r.x + 6.0, r.y + 5.0, &shown, 12.0, tcolor, false);
+        let (ty, th) = p.centered_line(r, 12.0);
+        p.text(r.x + 6.0, ty, &shown, 12.0, tcolor, false);
         if focused && enabled {
             let tw = p.text_w(&shown, 12.0, false);
             p.fill(
                 Rect {
                     x: r.x + 6.0 + tw + 1.0,
-                    y: r.y + 4.0,
+                    y: ty - 1.0,
                     w: 1.5,
-                    h: 16.0,
+                    h: th + 2.0,
                 },
                 TEXT,
             );
@@ -5685,7 +5695,8 @@ impl App {
         p.fill(r, bg);
         p.frame(r, border);
         let tw = p.text_w(label, 13.0, false);
-        p.text(r.x + (r.w - tw) / 2.0, r.y + 9.0, label, 13.0, tc, false);
+        let (ty, _) = p.centered_line(r, 13.0);
+        p.text(r.x + (r.w - tw) / 2.0, ty, label, 13.0, tc, false);
     }
 
     fn draw_icon_button(p: &mut Painter, r: Rect, bm: &icons::IconBitmap, mouse: (f32, f32)) {
