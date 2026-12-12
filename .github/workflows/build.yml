@@ -341,18 +341,18 @@ jobs:
             --url "$HOMEPAGE" \
             --description "Rufus-compatible bootable USB creator for Linux" \
             --depends "glibc >= ${FLOOR}" \
-            --depends libX11 \
-            --depends libxcb \
-            --depends libX11-xcb \
-            --depends libXcursor \
-            --depends libXi \
-            --depends libXrandr \
-            --depends libXrender \
-            --depends libXext \
-            --depends libXxf86vm \
-            --depends libXinerama \
-            --depends libxkbcommon \
-            --depends libxkbcommon-x11 \
+            --depends libX11.so.6 \
+            --depends libxcb.so.1 \
+            --depends libX11-xcb.so.1 \
+            --depends libXcursor.so.1 \
+            --depends libXi.so.6 \
+            --depends libXrandr.so.2 \
+            --depends libXrender.so.1 \
+            --depends libXext.so.6 \
+            --depends libXxf86vm.so.1 \
+            --depends libXinerama.so.1 \
+            --depends libxkbcommon.so.0 \
+            --depends libxkbcommon-x11.so.0 \
             --rpm-tag 'Recommends: dejavu-sans-fonts' \
             --rpm-tag 'Recommends: liberation-fonts' \
             -C dist/stage usr

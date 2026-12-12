@@ -92,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Arch PKGBUILD declared a `libx11-xcb` dependency that does not
   exist on Arch (libX11-xcb.so.1 ships inside `libx11`), making the
   package uninstallable; the dep is removed.
+- RPM packages declared their X11 dependencies by distro-specific package
+  names (`libX11`, `libxcb`, …) which openSUSE Tumbleweed renamed
+  (`libX11-6`, `libxcb1`, …), leaving `Requires` unresolvable there —
+  `zypper install` aborted with "nothing provides 'libX11'". The rpm now
+  requires the shared-library sonames (`libX11.so.6`, `libxcb.so.1`, …),
+  which every rpm-based distro resolves to the right package.
 
 ### Changed
 
@@ -116,10 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libs the binary links against; the aarch64 AppImage is verified by
   extracting its squashfs payload manually because qemu-user cannot
   execute the static-PIE AppImage runtime; rpm-on-apt installs use
-  `rpm -i --nodeps` (rpm's dep check cannot see apt-installed libraries —
-  `libs-resolve` verifies real linkage); the QEMU pkexec job builds its
-  cloud-init seed ISO with genisoimage (cloud-localds rejects extra
-  payload files) and falls back to TCG when /dev/kvm is unavailable.
+  `rpm -U --nodeps` (rpm's dep check cannot see apt-installed libraries —
+  `libs-resolve` verifies real linkage — and `-U` replaces files on
+  upgrade instead of conflicting); the CentOS 7 job repoints the EOL
+  mirror.centos.org repos at vault.centos.org; the QEMU pkexec job builds
+  its cloud-init seed ISO with genisoimage (cloud-localds rejects extra
+  payload files) and boots with `-accel kvm:tcg` because /dev/kvm can
+  exist yet be inaccessible on the runner.
 
 ## [0.2.0] - 2026-12-09
 
