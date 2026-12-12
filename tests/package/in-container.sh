@@ -168,7 +168,7 @@ install_pkg() { # path
         rpm)
                  case "$PKG_MGR" in
                      dnf)    dnf install -y -q "$1" >>"$WORK/install.log" 2>&1 ;;
-                     zypper) zypper --non-interactive install "$1" >>"$WORK/install.log" 2>&1 ;;
+                     zypper) zypper --non-interactive install --allow-unsigned-rpm "$1" >>"$WORK/install.log" 2>&1 ;;
                      yum)    yum install -y "$1" >>"$WORK/install.log" 2>&1 ;;
                      apt)    # i386/arm Debian-family images: rpm is not native
                              # but is installable; deps are minimal and satisfied.
