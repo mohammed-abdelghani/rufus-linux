@@ -72,7 +72,7 @@ pm_install_deps() { # packages...
         apt)    apt-get update -qq >/dev/null 2>&1
                 apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 ;;
         dnf)    dnf install -y -q "$@" >/dev/null 2>&1 ;;
-        zypper) zypper --non-interactive install -q "$@" >/dev/null 2>&1 ;;
+        zypper) zypper --non-interactive install "$@" >/dev/null 2>&1 ;;
         pacman) pacman -Sy --noconfirm --needed "$@" >/dev/null 2>&1 ;;
         apk)    apk add --no-cache "$@" >/dev/null 2>&1 ;;
         *)      return 1 ;;
@@ -159,13 +159,16 @@ install_pkg() { # path
         rpm)
                  case "$PKG_MGR" in
                      dnf)    dnf install -y -q "$1" >>"$WORK/install.log" 2>&1 ;;
-                     zypper) zypper --non-interactive install -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     zypper) zypper --non-interactive install "$1" >>"$WORK/install.log" 2>&1 ;;
                      yum)    yum install -y "$1" >>"$WORK/install.log" 2>&1 ;;
-                     apt)    # i386 Debian-family image: rpm is not native but
-                             # is installable; deps are minimal and satisfied
+                     apt)    # i386/arm Debian-family images: rpm is not native
+                             # but is installable; deps are minimal and satisfied.
+                             # --nodeps: rpm's dep check queries the rpmdb, which
+                             # knows nothing about apt-installed libraries — the
+                             # libs-resolve check verifies real linkage instead
                              apt-get update -qq >>"$WORK/install.log" 2>&1
                              apt-get install -y -qq rpm >>"$WORK/install.log" 2>&1
-                             rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
+                             rpm -i --nodeps "$1" >>"$WORK/install.log" 2>&1 ;;
                      *)      rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
                  esac ;;
         apk)     apk add --allow-untrusted "$1" >>"$WORK/install.log" 2>&1 ;;

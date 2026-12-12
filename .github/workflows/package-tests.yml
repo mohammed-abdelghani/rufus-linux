@@ -292,8 +292,12 @@ jobs:
         if: env.SOURCE == 'release'
         run: |
           set -euxo pipefail
-          timeout 900 qemu-system-x86_64 \
-            -enable-kvm -m 2048 -smp 2 \
+          # KVM is not available on every runner; fall back to TCG
+          ACCEL=""
+          [ -c /dev/kvm ] && ACCEL="-enable-kvm"
+          echo "qemu accel: ${ACCEL:-tcg}"
+          timeout 1800 qemu-system-x86_64 \
+            $ACCEL -m 2048 -smp 2 \
             -drive file=vm/disk.img,if=virtio,format=raw \
             -drive file=vm/result.img,if=virtio,format=raw \
             -drive file=vm/seed.iso,media=cdrom,readonly=on \
@@ -316,8 +320,10 @@ jobs:
           for p in /dev/loop*p*; do [ -b "$p" ] && PART="$p" && break; done
           [ -z "$PART" ] && PART="$LOOP"
           mkdir -p vm/out
-          sudo mount -o ro "$PART" vm/mnt || sudo mount -o ro "$LOOP" vm/mnt
-          ls -la vm/mnt
+          # a VM that never booted leaves result.img empty — mounting must
+          # not hard-fail here; the Evaluate step reports the real verdict
+          sudo mount -o ro "$PART" vm/mnt 2>/dev/null || sudo mount -o ro "$LOOP" vm/mnt 2>/dev/null || true
+          ls -la vm/mnt || true
           sudo cp -r vm/mnt/* vm/out/ 2>/dev/null || true
           sudo umount vm/mnt || true
           sudo losetup -d "$LOOP" || true

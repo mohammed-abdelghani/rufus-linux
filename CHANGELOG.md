@@ -115,9 +115,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tar.gz/rpm-on-apt/AppImage test environments install the X11 client
   libs the binary links against; the aarch64 AppImage is verified by
   extracting its squashfs payload manually because qemu-user cannot
-  execute the static-PIE AppImage runtime; the QEMU pkexec job builds
-  its cloud-init seed ISO with genisoimage (cloud-localds rejects extra
-  payload files).
+  execute the static-PIE AppImage runtime; rpm-on-apt installs use
+  `rpm -i --nodeps` (rpm's dep check cannot see apt-installed libraries —
+  `libs-resolve` verifies real linkage); the QEMU pkexec job builds its
+  cloud-init seed ISO with genisoimage (cloud-localds rejects extra
+  payload files) and falls back to TCG when /dev/kvm is unavailable.
 
 ## [0.2.0] - 2026-12-09
 
