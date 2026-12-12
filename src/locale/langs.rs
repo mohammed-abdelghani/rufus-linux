@@ -16,7 +16,6 @@ pub const LANGS: &[Lang] = &[
     Lang { code: "fa-IR", name: "Persian (پارسی)", rtl: true },
     Lang { code: "fi-FI", name: "Finnish (Suomi)", rtl: false },
     Lang { code: "fr-FR", name: "French (Français)", rtl: false },
-    Lang { code: "he-IL", name: "Hebrew (עברית)", rtl: true },
     Lang { code: "hr-HR", name: "Croatian (Hrvatski)", rtl: false },
     Lang { code: "hu-HU", name: "Hungarian (Magyar)", rtl: false },
     Lang { code: "id-ID", name: "Indonesian (Bahasa Indonesia)", rtl: false },

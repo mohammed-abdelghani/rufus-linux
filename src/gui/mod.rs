@@ -307,7 +307,7 @@ struct Fonts {
 }
 
 /// System font locations for the primary UI font (DejaVu covers Latin, Greek,
-/// Cyrillic, Hebrew, Arabic).
+/// Cyrillic, Arabic).
 const PRIMARY_FONTS: &[(&str, &str)] = &[
     (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -427,12 +427,11 @@ fn fallback_paths() -> Vec<std::path::PathBuf> {
 }
 
 /// Scripts that need OpenType shaping (contextual forms, mark attachment) or
-/// bidi reordering: Arabic, Hebrew, Indic, Thai/Lao/Khmer/Myanmar families.
+/// bidi reordering: Arabic, Indic, Thai/Lao/Khmer/Myanmar families.
 /// Everything else (Latin, Greek, Cyrillic, CJK…) renders glyph-by-glyph.
 fn needs_shaping(c: char) -> bool {
     matches!(c as u32,
-        0x0590..=0x05FF   // Hebrew (bidi reordering)
-        | 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF // Arabic
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF // Arabic
         | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF                   // Arabic presentation
         | 0x0900..=0x0DFF                                     // Indic
         | 0x0E00..=0x0EFF                                     // Thai, Lao
@@ -453,7 +452,7 @@ struct LayoutGlyph {
 
 /// FIX(perf-glyph-cache): memoized text layout, shared between the app and
 /// the painter. Every redraw used to re-run font fallback, kerning and — for
-/// Arabic/Hebrew/Indic/Thai — full rustybuzz shaping with bidi reordering
+/// Arabic/Indic/Thai — full rustybuzz shaping with bidi reordering
 /// (including re-parsing the OpenType face) for every visible string, every
 /// frame. Layout is a pure function of (size, bold, text), so results are
 /// cached across frames and shared via Arc. Bounded: log lines and device
@@ -584,7 +583,7 @@ struct Ui {
     sel_dev: usize,
     /// UI language index into locale::LANGS (0 = English source locale)
     locale: usize,
-    /// FIX(rtl): true for right-to-left locales (Arabic/Persian/Hebrew) —
+    /// FIX(rtl): true for right-to-left locales (Arabic/Persian) —
     /// mirrors the whole dialog via the painter primitives and the mouse
     rtl: bool,
     /// Rufus boot-selection mode (Non bootable / FreeDOS / Disk or ISO image)
@@ -1612,7 +1611,7 @@ impl App {
                 // Rufus applies the language immediately and persists it
                 if idx < crate::locale::LANGS.len() && idx != self.ui.locale {
                     self.ui.locale = idx;
-                    // FIX(rtl): switching to/from Arabic/Persian/Hebrew
+                    // FIX(rtl): switching to/from Arabic/Persian
                     // mirrors the dialog immediately
                     let now_rtl = crate::locale::LANGS[idx].rtl;
                     // FIX(rtl): mouse x is mirrored in CursorMoved — a
@@ -3193,7 +3192,7 @@ impl<'a> Painter<'a> {
     }
 
     /// Lay out `s` at pixel scale, memoized: font fallback, kerning and (for
-    /// Arabic/Hebrew/Indic/Thai) rustybuzz shaping + bidi reordering run once
+    /// Arabic/Indic/Thai) rustybuzz shaping + bidi reordering run once
     /// per (size, bold, text) combination, then every frame reuses the result
     /// (FIX(perf-glyph-cache)). Used by both text() and text_w() so widths and
     /// drawn text always agree.

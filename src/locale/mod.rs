@@ -23,7 +23,6 @@ mod es_es;
 mod fa_ir;
 mod fi_fi;
 mod fr_fr;
-mod he_il;
 mod hr_hr;
 mod hu_hu;
 mod id_id;
@@ -59,7 +58,7 @@ pub struct Lang {
     /// Rufus dropdown display string from `X-Rufus-LanguageName`,
     /// e.g. "French (Français)".
     pub name: &'static str,
-    /// Right-to-left script (Arabic/Persian/Hebrew).
+    /// Right-to-left script (Arabic/Persian).
     pub rtl: bool,
 }
 
@@ -159,33 +158,32 @@ fn table(lang: usize) -> &'static [(&'static str, &'static str)] {
         8 => fa_ir::table(),
         9 => fi_fi::table(),
         10 => fr_fr::table(),
-        11 => he_il::table(),
-        12 => hr_hr::table(),
-        13 => hu_hu::table(),
-        14 => id_id::table(),
-        15 => it_it::table(),
-        16 => ja_jp::table(),
-        17 => ko_kr::table(),
-        18 => lt_lt::table(),
-        19 => lv_lv::table(),
-        20 => ms_my::table(),
-        21 => nb_no::table(),
-        22 => nl_nl::table(),
-        23 => pl_pl::table(),
-        24 => pt_br::table(),
-        25 => pt_pt::table(),
-        26 => ro_ro::table(),
-        27 => ru_ru::table(),
-        28 => sk_sk::table(),
-        29 => sl_si::table(),
-        30 => sr_rs::table(),
-        31 => sv_se::table(),
-        32 => th_th::table(),
-        33 => tr_tr::table(),
-        34 => uk_ua::table(),
-        35 => vi_vn::table(),
-        36 => zh_cn::table(),
-        37 => zh_tw::table(),
+        11 => hr_hr::table(),
+        12 => hu_hu::table(),
+        13 => id_id::table(),
+        14 => it_it::table(),
+        15 => ja_jp::table(),
+        16 => ko_kr::table(),
+        17 => lt_lt::table(),
+        18 => lv_lv::table(),
+        19 => ms_my::table(),
+        20 => nb_no::table(),
+        21 => nl_nl::table(),
+        22 => pl_pl::table(),
+        23 => pt_br::table(),
+        24 => pt_pt::table(),
+        25 => ro_ro::table(),
+        26 => ru_ru::table(),
+        27 => sk_sk::table(),
+        28 => sl_si::table(),
+        29 => sr_rs::table(),
+        30 => sv_se::table(),
+        31 => th_th::table(),
+        32 => tr_tr::table(),
+        33 => uk_ua::table(),
+        34 => vi_vn::table(),
+        35 => zh_cn::table(),
+        36 => zh_tw::table(),
         _ => &[],
     }
 }

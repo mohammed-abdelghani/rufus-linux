@@ -9,8 +9,9 @@ fn english_falls_back_to_the_key() {
 
 #[test]
 fn language_count_matches_rufus_locales() {
-    // Rufus res/loc/po ships 37 .po files + the built-in English
-    assert_eq!(LANGS.len(), 38);
+    // Rufus res/loc/po ships 37 .po files + the built-in English;
+    // Hebrew (he-IL) is intentionally not shipped in this build
+    assert_eq!(LANGS.len(), 37);
     assert_eq!(
         LANGS[0],
         Lang {
@@ -20,7 +21,7 @@ fn language_count_matches_rufus_locales() {
         }
     );
     assert_eq!(LANGS[1].code, "ar-SA");
-    assert_eq!(LANGS[37].code, "zh-TW");
+    assert_eq!(LANGS[36].code, "zh-TW");
 }
 
 #[test]
@@ -116,7 +117,6 @@ fn rtl_flag_matches_script() {
     let rtl = |code: &str| LANGS[lang_index(code).unwrap()].rtl;
     assert!(rtl("ar-SA"));
     assert!(rtl("fa-IR"));
-    assert!(rtl("he-IL"));
     assert!(!rtl("ru-RU"));
     assert!(!LANGS[0].rtl);
 }
