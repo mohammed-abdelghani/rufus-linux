@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# POSIX sh: must also run on busybox ash (Alpine has no bash).
 # Per-package install/run test — runs INSIDE the target container as root.
 #
 # Environment inputs (set by the package-tests workflow):
@@ -22,7 +23,10 @@
 # non-zero when any check failed. It never skips silently: a check that
 # cannot run records FAIL with the reason.
 
-set -uo pipefail
+set -u
+# busybox ash / dash may lack pipefail; probe in a subshell — a failed
+# `set -o pipefail` is fatal in dash before `|| true` can run
+if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
 PKG_PATH="${PKG_PATH:?}"
 PKG_KIND="${PKG_KIND:?}"
@@ -103,6 +107,16 @@ if [ "$GUI_SMOKE" = "1" ]; then
         pacman) pm_install_deps xorg-server-xvfb xorg-xauth xdotool ttf-dejavu >/dev/null || DEPS_DONE=0 ;;
         apk)    pm_install_deps xvfb xauth xdotool font-dejavu >/dev/null || DEPS_DONE=0 ;;
     esac
+    # AppImages do not bundle the X11 client libs the binary links against
+    # (same set the .deb/.rpm declare as Depends) — a real desktop has them,
+    # so the test env must install them explicitly
+    if [ "$PKG_KIND" = "appimage" ]; then
+        case "$PKG_MGR" in
+            apt)    pm_install_deps libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrandr2 libxrender1 libxext6 libxxf86vm1 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 >/dev/null || DEPS_DONE=0 ;;
+            dnf|zypper) pm_install_deps libX11 libxcb libX11-xcb libXcursor libXi libXrandr libXrender libXext libXxf86vm libXinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+            pacman) pm_install_deps libx11 libxcb libxcursor libxi libxrandr libxrender libxext libxxf86vm libxinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+        esac
+    fi
 fi
 [ "$DEPS_DONE" = "1" ] && pass "test-deps" "installed" || fail "test-deps" "could not install test dependencies"
 
@@ -122,31 +136,32 @@ BIN=""
 UNINSTALL_CMDS=""
 
 install_pkg() { # path
+    : > "$WORK/install.log"
     case "$PKG_KIND" in
-        deb)     apt-get update -qq >/dev/null 2>&1
-                 apt-get install -y --no-install-recommends "$1" >/dev/null 2>&1 ;;
+        deb)     apt-get update -qq >>"$WORK/install.log" 2>&1
+                 apt-get install -y --no-install-recommends "$1" >>"$WORK/install.log" 2>&1 ;;
         rpm)
                  case "$PKG_MGR" in
-                     dnf)    dnf install -y -q "$1" >/dev/null 2>&1 ;;
-                     zypper) zypper --no-confirm install -q "$1" >/dev/null 2>&1 ;;
-                     yum)    yum install -y "$1" >/dev/null 2>&1 ;;
+                     dnf)    dnf install -y -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     zypper) zypper --no-confirm install -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     yum)    yum install -y "$1" >>"$WORK/install.log" 2>&1 ;;
                      apt)    # i386 Debian-family image: rpm is not native but
                              # is installable; deps are minimal and satisfied
-                             apt-get update -qq >/dev/null 2>&1
-                             apt-get install -y -qq rpm >/dev/null 2>&1
-                             rpm -i "$1" >/dev/null 2>&1 ;;
-                     *)      rpm -i "$1" >/dev/null 2>&1 ;;
+                             apt-get update -qq >>"$WORK/install.log" 2>&1
+                             apt-get install -y -qq rpm >>"$WORK/install.log" 2>&1
+                             rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
+                     *)      rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
                  esac ;;
-        apk)     apk add --allow-untrusted "$1" >/dev/null 2>&1 ;;
-        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >/dev/null 2>&1 ;;
+        apk)     apk add --allow-untrusted "$1" >>"$WORK/install.log" 2>&1 ;;
+        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >>"$WORK/install.log" 2>&1 ;;
         tar.gz|musl-tar)
                  mkdir -p /opt/rufus-linux
                  tar -xzf "$1" -C /opt/rufus-linux --strip-components=1 ;;
         appimage)
                  chmod +x "$1"
-                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >/dev/null 2>&1 || true
+                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >>"$WORK/install.log" 2>&1 || true
                  mkdir -p "$WORK/squashfs-root"
-                 (cd "$WORK" && "$1" --appimage-extract >/dev/null 2>&1) ;;
+                 (cd "$WORK" && "$1" --appimage-extract >>"$WORK/install.log" 2>&1) ;;
         *) return 2 ;;
     esac
 }
@@ -192,7 +207,7 @@ RC=$?
 if [ $RC -eq 0 ]; then
     pass "install" "rc=0 via $PKG_MGR/$PKG_KIND"
 else
-    fail "install" "installer rc=$RC"
+    fail "install" "installer rc=$RC: $(tail -4 "$WORK/install.log" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
 fi
 
 # ---- 2. file layout ---------------------------------------------------------
@@ -343,32 +358,52 @@ fi
 
 # ---- 7. GUI smoke (Xvfb) -------------------------------------------------------
 if [ "$GUI_SMOKE" = "1" ] && [ "$EXPECT_STATIC" != "1" ]; then
-    if have xvfb-run && have xdotool; then
+    if have Xvfb && have xdotool; then
         GUIBIN="$BIN"
         [ "$PKG_KIND" = "appimage" ] && GUIBIN="$WORK/squashfs-root/AppRun"
         LOGF="$WORK/gui.log"
-        # start, give it time to map the window, close it via WM_DELETE,
-        # require exit within the timeout and no panic in the log
-        ( xvfb-run -a -s "-screen 0 1280x800x24" timeout 30 "$GUIBIN" >"$LOGF" 2>&1 ) &
-        GPID=$!
+        # fixed display so xdotool can reach the same X server as the app
+        # (xvfb-run -a picks a random display the test can't see)
+        Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 &
+        XPID=$!
+        sleep 1
+        RUST_LOG=debug DISPLAY=:77 timeout 30 "$GUIBIN" >"$LOGF" 2>&1 &
+        APID=$!
         sleep 10
-        WID="$(xdotool search --name "rufus" 2>/dev/null | head -1)"
+        WID="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
+        WRC=na
+        WPID=na
         if [ -n "$WID" ]; then
-            xdotool windowclose "$WID" 2>/dev/null || xdotool key --window "$WID" ctrl+q 2>/dev/null || true
+            WPID="$(DISPLAY=:77 xdotool getwindowpid "$WID" 2>/dev/null || echo na)"
+            DISPLAY=:77 xdotool windowclose "$WID" >/dev/null 2>&1; WRC=$?
         fi
-        wait $GPID; GRC=$?
+        # did the close actually destroy the window? distinguishes
+        # 'WM_DELETE delivered' from 'window killed underneath the app'
+        GONE=unknown
+        if [ -n "$WID" ]; then
+            sleep 2
+            GONE="$(DISPLAY=:77 xdotool search --name "[Rr]ufus" 2>/dev/null | head -1)"
+            [ -n "$GONE" ] && GONE=no || GONE=yes
+        fi
+        wait $APID; GRC=$?
+        kill $XPID 2>/dev/null; wait $XPID 2>/dev/null || true
+        GUI_TAIL="$(tail -3 "$LOGF" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+        # keep the full GUI log with the uploaded results for post-mortems
+        RDIR="$(dirname "$RESULT_JSON")"
+        mkdir -p "$RDIR" 2>/dev/null || true
+        cp "$LOGF" "$RDIR/gui-$PKG_NAME.log" 2>/dev/null || true
         if [ $GRC -eq 0 ] || [ $GRC -eq 124 ]; then
             # 124 = still running at timeout -> we failed to close it: FAIL
             [ $GRC -eq 0 ] && pass "gui-smoke" "started under Xvfb, closed cleanly" \
-                            || fail "gui-smoke" "did not exit within 30s of close"
+                            || fail "gui-smoke" "did not exit within 30s of close (window=${WID:-none} wpid=$WPID wclose_rc=$WRC window_gone=$GONE) log: $GUI_TAIL"
         else
-            fail "gui-smoke" "exit rc=$GRC: $(tail -3 "$LOGF" | tr '\n' ' ' | cut -c1-200)"
+            fail "gui-smoke" "exit rc=$GRC wclose_rc=$WRC: $GUI_TAIL"
         fi
         if grep -qi "panic" "$LOGF"; then
             fail "gui-smoke" "panic in GUI log: $(grep -i panic "$LOGF" | head -1 | cut -c1-160)"
         fi
     else
-        record "gui-smoke" skip "xvfb/xdotool unavailable"
+        record "gui-smoke" skip "Xvfb/xdotool unavailable"
     fi
 fi
 
@@ -376,14 +411,24 @@ fi
 uninstall_pkg
 sleep 1
 LEFTOVER=0
-[ "$PKG_KIND" != "appimage" ] && [ -e /usr/bin/rufus-linux ] && LEFTOVER=1
+LEFTOVER_PATHS=""
+[ "$PKG_KIND" != "appimage" ] && [ -e /usr/bin/rufus-linux ] && { LEFTOVER=1; LEFTOVER_PATHS="/usr/bin/rufus-linux"; }
 case "$PKG_KIND" in
     deb|rpm|apk|pkg.tar.zst)
         for d in /usr/share/applications /usr/share/icons /usr/share/metainfo /usr/share/licenses /usr/share/doc; do
-            find "$d" -name '*rufus*' 2>/dev/null | grep -q . && LEFTOVER=1
+            for f in $(find "$d" -name '*rufus*' 2>/dev/null); do
+                # rpm does not own the directories it creates, so an EMPTY
+                # leftover dir (e.g. licenses/rufus-linux/) is normal
+                # package-manager behaviour; files or non-empty dirs are not
+                if [ -d "$f" ] && [ -z "$(ls -A "$f" 2>/dev/null)" ]; then
+                    continue
+                fi
+                LEFTOVER=1; LEFTOVER_PATHS="$LEFTOVER_PATHS $f"
+            done
         done ;;
 esac
-[ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" || fail "uninstall" "files left after removal"
+[ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" \
+    || fail "uninstall" "files left after removal:${LEFTOVER_PATHS:- (unknown)}"
 # ---- report ---------------------------------------------------------------------
 # pure-awk JSON writer (details are already quote/tab/newline-free)
 STATUS="$(awk -F'\t' '$2=="fail"{f=1} END{print (f?"fail":"pass")}' "$CHECKS_FILE")"

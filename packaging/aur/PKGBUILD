@@ -17,7 +17,9 @@ pkgdesc="Rufus-compatible bootable USB creator for Linux"
 arch=('x86_64' 'aarch64' 'armv7h')
 url="https://github.com/mohammed-abdelghani/rufus-linux"
 license=('GPL-3.0-only')
-depends=('glibc' 'libx11' 'libxcb')
+# NOTE: no 'libx11-xcb' — Arch ships libX11-xcb.so.1 inside libx11
+# (unlike Debian's separate libx11-xcb1 package).
+depends=('glibc' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr' 'libxrender' 'libxext' 'libxxf86vm' 'libxinerama' 'libxkbcommon' 'libxkbcommon-x11')
 optdepends=(
     'wimtools: Windows image (install.wim) splitting for Windows To Go'
     'ntfs-3g: NTFS read/write support'

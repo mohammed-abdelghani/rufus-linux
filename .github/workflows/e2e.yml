@@ -46,7 +46,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Called workflows inherit the CALLER's github.workflow; prefix so this
+  # group can never collide with a calling workflow's own group.
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -272,7 +274,23 @@ jobs:
           fi
           git add docs/TEST-RESULTS.md
           git commit -m "docs: update TEST-RESULTS.md from e2e run ${GITHUB_RUN_ID}" || exit 0
-          git push --force-with-lease origin docs/test-results
+          # docs/test-results is a bot-owned generated-docs branch; concurrent
+          # e2e runs (e.g. two merges landing close together) race on the push.
+          # Rebase onto the latest tip, keep OUR regenerated file on conflict,
+          # and retry — a plain force-with-lease loses the race whenever the
+          # remote moved since checkout.
+          for attempt in 1 2 3; do
+            git fetch origin docs/test-results || true
+            if git rev-parse --verify -q origin/docs/test-results >/dev/null; then
+              if ! git rebase --empty=drop origin/docs/test-results; then
+                git checkout --theirs -- docs/TEST-RESULTS.md CHANGELOG.md 2>/dev/null || true
+                git add docs/TEST-RESULTS.md CHANGELOG.md 2>/dev/null || true
+                GIT_EDITOR=true git rebase --continue || { git rebase --abort; continue; }
+              fi
+            fi
+            git push origin docs/test-results && break
+            sleep 5
+          done
           gh pr create --title "docs: update TEST-RESULTS.md" \
             --body "Automated regeneration of docs/TEST-RESULTS.md from e2e run ${GITHUB_RUN_ID} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
             --head docs/test-results --base main || true

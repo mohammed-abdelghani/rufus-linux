@@ -308,7 +308,7 @@ struct Fonts {
 
 /// System font locations for the primary UI font (DejaVu covers Latin, Greek,
 /// Cyrillic, Hebrew, Arabic).
-const PRIMARY_FONTS: [(&str, &str); 2] = [
+const PRIMARY_FONTS: &[(&str, &str)] = &[
     (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -317,15 +317,38 @@ const PRIMARY_FONTS: [(&str, &str); 2] = [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ),
+    // Fedora/RHEL, Alpine: fonts live directly under dejavu/
+    (
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    ),
+    // Fedora/RHEL dejavu-sans-fonts package layout
+    (
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    ),
+    // Arch (ttf-dejavu) and openSUSE TTF-style layout
+    (
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    ),
+    // Fedora liberation-sans package layout
+    (
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+    ),
 ];
 
 /// Directories scanned for per-script fallback fonts (Debian/Ubuntu Noto
 /// packaging paths; best-effort, missing entries are skipped silently).
-const FALLBACK_DIRS: [&str; 4] = [
+const FALLBACK_DIRS: [&str; 7] = [
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/opentype/noto",
     "/usr/share/fonts/noto",
     "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/dejavu",
+    "/usr/share/fonts/TTF",
+    "/usr/share/fonts/noto-cjk",
 ];
 
 fn load_font_entry(path: &str) -> Option<FontEntry> {
@@ -910,6 +933,8 @@ struct App {
     glyph_cache: GlyphCache,
     /// FIX(icons-svg): memoized SVG icon bitmaps (kind, scheme, size)
     icon_cache: icons::IconCache,
+    /// last idle-heartbeat timestamp (event-loop liveness debug)
+    hb: Instant,
 }
 
 enum WorkerMsg {
@@ -1066,6 +1091,7 @@ impl App {
             layout_cache: RefCell::new(HashMap::new()),
             glyph_cache: RefCell::new(HashMap::new()),
             icon_cache: RefCell::new(HashMap::new()),
+            hb: Instant::now(),
         }
     }
 
@@ -1136,6 +1162,7 @@ impl App {
     /// cancelled once and the app exits when it reports Done
     /// (see the WorkerMsg::Done handling in pump_worker).
     fn request_exit(&mut self) {
+        tracing::debug!(running = self.ui.running, "request_exit");
         if self.ui.running {
             if !self.exit_pending {
                 self.exit_pending = true;
@@ -1151,6 +1178,7 @@ impl App {
         }
         self.save_settings();
         self.save_persistent_log();
+        tracing::debug!("request_exit: exiting");
         std::process::exit(0);
     }
 
@@ -2086,6 +2114,14 @@ impl ApplicationHandler for App {
                 // FIX(exit): route through request_exit so a running write is
                 // cancelled (and the app exits on Done) instead of being
                 // killed instantly with the device half-written
+                tracing::debug!("WindowEvent::CloseRequested");
+                self.request_exit();
+            }
+            WindowEvent::Destroyed => {
+                // the window was destroyed from outside (WM, xdotool, a
+                // crashed compositor): nothing left to draw, so shut down
+                // through the same path as the X button
+                tracing::debug!("WindowEvent::Destroyed");
                 self.request_exit();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2305,6 +2341,13 @@ impl ApplicationHandler for App {
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(50)));
         } else {
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(500)));
+            // idle heartbeat (~2 s): proves the event loop is still turning
+            // over — the Xvfb package smoke uses it to tell "close event
+            // never arrived" apart from "event loop is wedged"
+            if self.hb.elapsed() >= Duration::from_secs(2) {
+                self.hb = now;
+                tracing::debug!("event-loop heartbeat");
+            }
         }
     }
 }

@@ -81,6 +81,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partition/format/copy pipeline and then failed at the boot stage;
   the combination is now refused before the disk is touched (these
   targets boot through UEFI:NTFS only).
+- The GUI kept running with no visible window when its window was
+  destroyed externally (window-manager teardown, `xdotool
+  windowclose` under bare Xvfb): `WindowEvent::Destroyed` now goes
+  through the same exit path as the close button instead of being
+  ignored.
+- AppImage packages used an xz-compressed squashfs that the
+  type2-runtime's built-in extractor cannot read (zlib/zstd only), so
+  the image failed to start; they are now built with zstd.
+- The Arch PKGBUILD declared a `libx11-xcb` dependency that does not
+  exist on Arch (libX11-xcb.so.1 ships inside `libx11`), making the
+  package uninstallable; the dep is removed.
 
 ### Changed
 

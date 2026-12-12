@@ -220,10 +220,47 @@ jobs:
             --body "Automated regeneration from package test run ${GITHUB_RUN_ID} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
             --head docs/package-test-results --base main || true
 
+  # Compose real release notes from the changelog section plus the
+  # per-package and e2e reports the gates just produced, then replace
+  # the draft's placeholder notes. Runs only after both gates pass.
+  notes:
+    name: compose release notes
+    runs-on: ubuntu-24.04
+    needs: [package-tests, e2e-gate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-test-report
+          path: pkg-report
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-report-merged
+          path: e2e-report
+
+      - name: Compose notes
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euxo pipefail
+          chmod +x scripts/gen-release-notes.sh
+          scripts/gen-release-notes.sh "$TAG" . pkg-report \
+            e2e-report/report.json notes.md
+          head -40 notes.md
+
+      - name: Update draft release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --repo "${{ github.repository }}" --notes-file notes.md
+
   publish:
     name: publish release
     runs-on: ubuntu-24.04
-    needs: [build, collect, sign-checksums, attest, draft, package-tests, e2e-gate]
+    needs: [build, collect, sign-checksums, attest, draft, package-tests, e2e-gate, notes]
     steps:
       - name: Publish the draft release
         env:
@@ -248,7 +285,7 @@ jobs:
   notify-failure:
     name: report release failure
     runs-on: ubuntu-24.04
-    needs: [collect, sign-checksums, attest, draft, package-tests, e2e-gate]
+    needs: [collect, sign-checksums, attest, draft, package-tests, e2e-gate, notes]
     if: failure()
     steps:
       - name: Open or update release-failure issue
