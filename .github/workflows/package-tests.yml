@@ -292,10 +292,11 @@ jobs:
         if: env.SOURCE == 'release'
         run: |
           set -euxo pipefail
-          # /dev/kvm can exist yet be unusable (permission denied); -accel
-          # kvm:tcg probes and falls back to TCG automatically
+          # /dev/kvm can exist yet be unusable (permission denied);
+          # `accel=kvm:tcg` on -machine tries KVM then falls back to TCG
+          # (`-accel kvm:tcg` is not valid syntax — -accel takes one accel)
           timeout 1800 qemu-system-x86_64 \
-            -accel kvm:tcg -m 2048 -smp 2 \
+            -machine accel=kvm:tcg -m 2048 -smp 2 \
             -drive file=vm/disk.img,if=virtio,format=raw \
             -drive file=vm/result.img,if=virtio,format=raw \
             -drive file=vm/seed.iso,media=cdrom,readonly=on \
