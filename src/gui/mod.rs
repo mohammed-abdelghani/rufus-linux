@@ -49,6 +49,13 @@ const ICON_PX: u32 = 16;
 const CHECK_PX: u32 = 18;
 const DD_ITEM_H: f32 = 20.0;
 const GB: u64 = 1024 * 1024 * 1024;
+/// Custom title-bar height: the window runs with decorations disabled and
+/// paints its own caption bar (min/max/close + drag-to-move) in render()
+const TITLE_H: f32 = 30.0;
+/// Windows-style caption button width
+const CAPTION_W: f32 = 46.0;
+/// Caption hover fill (close uses PROGRESS_ERR red instead)
+const CAPTION_HOVER: u32 = 0xE0E0E0;
 
 // Win32/Rufus light palette
 const BG: u32 = 0xF0F0F0;
@@ -769,6 +776,11 @@ enum Widget {
     LogSave,
     LogClose,
     LogScroll,
+    /// custom caption bar (decorations disabled): drag-to-move surface
+    CaptionBar,
+    CaptionMin,
+    CaptionMax,
+    CaptionClose,
 }
 
 /// Decode the packaged 64x64 RGBA PNG into a winit window icon.
@@ -946,6 +958,9 @@ struct App {
     icon_cache: icons::IconCache,
     /// last idle-heartbeat timestamp (event-loop liveness debug)
     hb: Instant,
+    /// last press on the caption bar — doubles as the double-click detector
+    /// for maximise-on-double-click (bar drag vs. toggle disambiguation)
+    caption_click: Option<Instant>,
 }
 
 enum WorkerMsg {
@@ -1103,6 +1118,7 @@ impl App {
             glyph_cache: RefCell::new(HashMap::new()),
             icon_cache: RefCell::new(HashMap::new()),
             hb: Instant::now(),
+            caption_click: None,
         }
     }
 
@@ -2110,7 +2126,10 @@ impl ApplicationHandler for App {
             // packaged 64x64 PNG once at startup; a decode failure just
             // means no icon, never a broken window.
             .with_window_icon(window_icon())
-            .with_inner_size(LogicalSize::new(W as f64, 560.0));
+            // FIX(caption): no SSD — the dialog paints its own title bar so
+            // min/max/close match the rest of the UI on every platform
+            .with_decorations(false)
+            .with_inner_size(LogicalSize::new(W as f64, 560.0 + TITLE_H as f64));
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         let ctx = Context::new(window.clone()).expect("softbuffer ctx");
         let surface = Surface::new(&ctx, window.clone()).expect("surface");
@@ -2690,6 +2709,64 @@ impl App {
 
     fn handle_click(&mut self) {
         let (mx, my) = self.mouse;
+
+        // Custom caption bar (decorations are disabled): it sits above every
+        // modal layer, so min/max/close and drag-to-move are handled before
+        // the dialog dispatch below. Widgets are scanned newest-first so the
+        // small caption buttons win over the bar rect that contains them.
+        for (r, w) in self.ui.widgets.iter().rev() {
+            if !matches!(
+                w,
+                Widget::CaptionBar | Widget::CaptionMin | Widget::CaptionMax | Widget::CaptionClose
+            ) || !r.contains(mx, my)
+            {
+                continue;
+            }
+            match w {
+                Widget::CaptionMin => {
+                    if let Some(win) = &self.window {
+                        win.set_minimized(true);
+                    }
+                }
+                Widget::CaptionMax => {
+                    // the second click of a double-click would toggle maximise
+                    // straight back off — swallow it
+                    let now = Instant::now();
+                    let dbl = self
+                        .caption_click
+                        .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                        .unwrap_or(false);
+                    self.caption_click = Some(now);
+                    if !dbl {
+                        if let Some(win) = &self.window {
+                            let max = win.is_maximized();
+                            win.set_maximized(!max);
+                        }
+                    }
+                }
+                Widget::CaptionClose => self.request_exit(),
+                Widget::CaptionBar => {
+                    // double-click toggles maximise; a single press starts the
+                    // interactive move grab (winit implements it per-backend)
+                    let now = Instant::now();
+                    let dbl = self
+                        .caption_click
+                        .map(|t| now.duration_since(t) < Duration::from_millis(500))
+                        .unwrap_or(false);
+                    self.caption_click = Some(now);
+                    if let Some(win) = &self.window {
+                        if dbl {
+                            let max = win.is_maximized();
+                            win.set_maximized(!max);
+                        } else {
+                            let _ = win.drag_window();
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
 
         // Rufus "⬇ DOWNLOAD" dialog is the topmost modal overlay
         if self.ui.dl.is_open() {
@@ -3670,6 +3747,133 @@ impl App {
         self.ui.dd_rect = None;
         self.ui.slider_rect = None;
 
+        // --- custom caption bar (the window has decorations disabled) ---
+        // White bar with the app icon + title on the left and Windows-style
+        // min/max/close buttons on the right; Painter mirroring flips the
+        // whole strip for RTL locales like every other widget.
+        //
+        // FALLBACK: on Wayland the compositor may refuse client-side
+        // decorations (xdg-decoration) and keep drawing its own SSD — then
+        // is_decorated() stays true and we skip our bar entirely so the
+        // window keeps the native frame instead of a doubled titlebar.
+        // Before the first configure winit reports "decorated", so the bar
+        // pops in on the first real frame — one-frame flicker at worst.
+        let ssd = window.is_decorated();
+        if !ssd {
+            let bar = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: lw,
+                h: TITLE_H,
+            };
+            p.fill(bar, FIELD);
+            if disk_icon.w > 0 {
+                p.blit_rgba(12.0, (TITLE_H - disk_icon.h as f32) / 2.0, &disk_icon);
+            }
+            let (tty, _) = p.centered_line(bar, 12.0);
+            p.text(34.0, tty, "Rufus-linux", 12.0, TEXT, true);
+            let maximized = window.is_maximized();
+            let cap_specs = [
+                (Widget::CaptionMin, lw - 3.0 * CAPTION_W, false),
+                (Widget::CaptionMax, lw - 2.0 * CAPTION_W, false),
+                (Widget::CaptionClose, lw - CAPTION_W, true),
+            ];
+            for (wgt, bx, is_close) in cap_specs {
+                let r = Rect {
+                    x: bx,
+                    y: 0.0,
+                    w: CAPTION_W,
+                    h: TITLE_H,
+                };
+                let hot = r.contains(self.mouse.0, self.mouse.1);
+                let cbg = if is_close && hot {
+                    PROGRESS_ERR
+                } else if hot {
+                    CAPTION_HOVER
+                } else {
+                    FIELD
+                };
+                p.fill(r, cbg);
+                let gc = if is_close && hot { FIELD } else { TEXT };
+                let cx = r.x + CAPTION_W / 2.0;
+                let cy = TITLE_H / 2.0;
+                match wgt {
+                    Widget::CaptionMin => {
+                        // minus glyph: a centred 10x1 rule
+                        p.fill(
+                            Rect {
+                                x: cx - 5.0,
+                                y: cy - 0.5,
+                                w: 10.0,
+                                h: 1.0,
+                            },
+                            gc,
+                        );
+                    }
+                    Widget::CaptionMax => {
+                        if maximized {
+                            // restore glyph: two overlapping window outlines
+                            p.frame(
+                                Rect {
+                                    x: cx - 4.0,
+                                    y: cy - 6.0,
+                                    w: 9.0,
+                                    h: 9.0,
+                                },
+                                gc,
+                            );
+                            p.fill(
+                                Rect {
+                                    x: cx - 1.0,
+                                    y: cy - 3.0,
+                                    w: 9.0,
+                                    h: 9.0,
+                                },
+                                cbg,
+                            );
+                            p.frame(
+                                Rect {
+                                    x: cx - 1.0,
+                                    y: cy - 3.0,
+                                    w: 9.0,
+                                    h: 9.0,
+                                },
+                                gc,
+                            );
+                        } else {
+                            p.frame(
+                                Rect {
+                                    x: cx - 5.0,
+                                    y: cy - 5.0,
+                                    w: 10.0,
+                                    h: 10.0,
+                                },
+                                gc,
+                            );
+                        }
+                    }
+                    _ => {
+                        // close glyph: centred × (U+00D7 exists in every UI font)
+                        let tw = p.text_w("\u{d7}", 12.0, false);
+                        let (cty, _) = p.centered_line(r, 12.0);
+                        p.text(cx - tw / 2.0, cty, "\u{d7}", 12.0, gc, false);
+                    }
+                }
+                self.ui.widgets.push((r, wgt));
+            }
+            self.ui.widgets.push((bar, Widget::CaptionBar));
+            // hairline under the whole strip, drawn last so it runs edge to edge
+            p.fill(
+                Rect {
+                    x: 0.0,
+                    y: TITLE_H - 1.0,
+                    w: lw,
+                    h: 1.0,
+                },
+                BORDER,
+            );
+        }
+
         let m = 16.0;
         let width = lw;
         let full_w = width - 2.0 * m;
@@ -3677,7 +3881,9 @@ impl App {
         let running = self.ui.running;
         let enabled = !running;
         let lang = self.ui.locale;
-        let mut y = 12.0;
+        // content starts below our caption bar, or at the top edge when the
+        // compositor kept the native SSD frame (fallback above)
+        let mut y = if ssd { 12.0 } else { TITLE_H + 12.0 };
         let mut dd_rects = std::collections::HashMap::new();
 
         // =============== Drive Properties ===============
