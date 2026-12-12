@@ -25,7 +25,7 @@ Physical writes to real USB devices, real USB boot tests, Windows installation, 
 - Raw image mode for `.img`, `.bin`, and gzip-compressed images.
 - Non-bootable formatting, FreeDOS media, and Windows To Go pipelines.
 - Optional Linux persistence partition, UEFI:NTFS trailing partition, old-BIOS fixes, Rufus MBR selection, and BIOS disk-ID options.
-- GUI with device selection, image selection, download dialog, progress, cancellation, settings, log panel, and locale selection.
+- GUI with device selection, image selection, download dialog, progress, cancellation, settings, log panel, and selection from 37 locales.
 - CLI commands for device listing, image inspection, partition-table inspection, FAT32 file formatting, and BCD generation.
 
 Detailed behavior is documented in [Usage](docs/05-usage.md), [CLI reference](docs/07-cli-reference.md), and [Components](docs/02-components.md).

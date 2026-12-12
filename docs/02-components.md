@@ -70,10 +70,12 @@ Important types:
 
 `src/gui/mod.rs` implements the window, widget tree, dropdowns, dialogs, log panel, settings, file browser, image hash display, and worker-thread progress handling. `src/gui/download.rs` implements the download dialog. `src/gui/icons.rs` rasterizes the SVG icon set.
 
+The window runs with client-side decorations (`winit` `with_decorations(false)`): `gui/mod.rs` paints its own 30px caption bar — app icon and title, Windows-style minimize/maximize/close buttons with hover states, drag-to-move through `drag_window()`, and double-click-to-maximize. On Wayland compositors that refuse CSD, `is_decorated()` stays true and the native server-side frame is kept instead (no doubled titlebar). All widget text is vertically centred from real font metrics (`Painter::centered_line`), and RTL locales mirror the whole dialog including the caption strip.
+
 ## Downloads
 
 `src/download.rs` contains the Windows and Linux ISO catalog, Microsoft download flow, distro checksum resolution, curl subprocess wrapper, streaming SHA-256 hashing, resume support, and destination selection.
 
 ## Settings and localization
 
-`src/config.rs` loads/saves `settings.json` and writes `rufus.log`. `src/locale/` contains the generated language list and per-language tables; English is the source locale and untranslated strings fall back to English.
+`src/config.rs` loads/saves `settings.json` and writes `rufus.log`. `src/locale/` contains the generated language list and per-language tables; English is the source locale and untranslated strings fall back to English. The shipped set is **37 locales** (English plus 36 translations); upstream Rufus `he-IL` is intentionally not shipped. RTL locales are Arabic (`ar-SA`) and Persian (`fa-IR`).

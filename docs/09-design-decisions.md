@@ -54,9 +54,17 @@ Impact: provenance is tracked in `ASSETS.md`; users get familiar layouts, but bu
 
 Context: the GUI needs many locales with RTL and complex script support.
 
-Decision: generate language tables from upstream Rufus `.po` data and keep English as the fallback source string.
+Decision: generate language tables from upstream Rufus `.po` data and keep English as the fallback source string. The shipped set is 37 locales; upstream `he-IL` is intentionally excluded.
 
-Impact: translations stay aligned with Rufus terminology, but generated files must not be edited manually.
+Impact: translations stay aligned with Rufus terminology, but generated files must not be edited manually. Saved `he-IL` settings fall back to English through `lang_index()`.
+
+## Custom caption bar (client-side decorations)
+
+Context: the GUI is a fixed-layout dialog; the stock server-side title bar looked out of place and could not match the widget styling.
+
+Decision: disable window decorations and paint a custom 30px caption bar (icon, title, min/max/close, drag-to-move, double-click maximise). On Wayland, `is_decorated()` detects compositors that refuse CSD and the native frame is kept as a fallback.
+
+Impact: the window chrome matches the UI on X11 and cooperative Wayland compositors; compositors enforcing SSD simply keep their native frame.
 
 ## Download engine through `curl`
 

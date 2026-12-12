@@ -4,7 +4,7 @@
 
 ```text
 .
-├── src/                  Rust source and tests
+├── src/                  Rust source (product code only)
 │   ├── gui/              graphical interface
 │   └── locale/           generated localization tables
 ├── assets/               bundled boot assets and icons
@@ -12,6 +12,13 @@
 ├── docs/                 project documentation
 ├── scripts/              repository checks
 ├── .github/              CI, release workflow, issue templates
+├── test/                 ALL tests: unit, e2e harness, fixtures, goldens
+│   ├── run                test dispatcher (see test/README.md)
+│   ├── unit/              unit tests extracted from src/
+│   ├── e2e/               e2e fixtures, goldens, reports
+│   ├── package/           per-package install/upgrade test scripts
+│   ├── hardware-reports/  human-submitted real-hardware reports
+│   └── xtask/             e2e harness crate (cargo xtask)
 ├── Cargo.toml            package metadata and dependencies
 ├── Cargo.lock            locked dependency graph
 ├── deny.toml             cargo-deny license allow-list

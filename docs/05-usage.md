@@ -98,4 +98,6 @@ Open the GUI, use the SELECT split button, and choose the download entry. Window
 5. Press START and confirm the destructive-operation dialog. The write itself runs in a `helper-write` child elevated through `pkexec`, so the GUI window stays unprivileged; the polkit authorization dialog appears at this point.
 6. Use STOP to cancel a running write.
 
+The window has no server-side frame: a custom caption bar provides minimize, maximize/restore, close, drag-to-move, and double-click maximise. On compositors that keep native decorations, the standard frame is used instead.
+
 GUI settings persist in `~/.config/rufus-linux/settings.json`; the session log is written to `~/.config/rufus-linux/rufus.log`.
