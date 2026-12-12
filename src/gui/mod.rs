@@ -3772,6 +3772,11 @@ impl App {
             }
             let (tty, _) = p.centered_line(bar, 12.0);
             p.text(34.0, tty, "Rufus-linux", 12.0, TEXT, true);
+            // the bar widget must be pushed BEFORE the caption buttons:
+            // handle_click scans widgets newest-first, so the buttons have
+            // to be found ahead of the bar rect that contains them —
+            // otherwise every caption click degraded into a window drag
+            self.ui.widgets.push((bar, Widget::CaptionBar));
             let maximized = window.is_maximized();
             let cap_specs = [
                 (Widget::CaptionMin, lw - 3.0 * CAPTION_W, false),
@@ -3861,7 +3866,6 @@ impl App {
                 }
                 self.ui.widgets.push((r, wgt));
             }
-            self.ui.widgets.push((bar, Widget::CaptionBar));
             // hairline under the whole strip, drawn last so it runs edge to edge
             p.fill(
                 Rect {
