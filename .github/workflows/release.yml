@@ -57,8 +57,14 @@ jobs:
         run: |
           set -euxo pipefail
           cd release-assets
-          # drop empty dirs left by merged artifacts; only real files count
-          find . -type d -empty -delete
+          # dist-* artifacts also carry unpacked staging trees (stage/,
+          # tar/) — release assets are the top-level files only, so drop
+          # every nested file and the now-empty directories
+          find . -mindepth 2 -type f -delete
+          find . -mindepth 1 -depth -type d -exec rmdir {} +
+          # drop any manifests a dist artifact may already contain; we
+          # regenerate them over the final file set below
+          rm -f SHA256SUMS.txt SHA512SUMS.txt SHA256SUMS.txt.bundle
           ls -la
           COUNT="$(find . -type f | wc -l)"
           [ "$COUNT" -gt 0 ]
