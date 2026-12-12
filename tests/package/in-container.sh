@@ -72,7 +72,7 @@ pm_install_deps() { # packages...
         apt)    apt-get update -qq >/dev/null 2>&1
                 apt-get install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 ;;
         dnf)    dnf install -y -q "$@" >/dev/null 2>&1 ;;
-        zypper) zypper --no-confirm install -q "$@" >/dev/null 2>&1 ;;
+        zypper) zypper --non-interactive install -q "$@" >/dev/null 2>&1 ;;
         pacman) pacman -Sy --noconfirm --needed "$@" >/dev/null 2>&1 ;;
         apk)    apk add --no-cache "$@" >/dev/null 2>&1 ;;
         *)      return 1 ;;
@@ -98,6 +98,22 @@ if [ "$WRITE_TEST" = "1" ]; then
         apk)    pm_install_deps util-linux dosfstools e2fsprogs binutils >/dev/null || DEPS_DONE=0 ;;
     esac
 fi
+# Packages without dependency metadata (AppImage, tar.gz) or installed via
+# `rpm -i` on apt-based images need the X11 client libs the binary links
+# against at RUNTIME (any invocation, not just the GUI) — a real desktop
+# has them, so the test env must install them explicitly.
+NEED_XLIBS=0
+case "$PKG_KIND" in
+    appimage|tar.gz) NEED_XLIBS=1 ;;
+    rpm) [ "$PKG_MGR" = "apt" ] && NEED_XLIBS=1 ;;
+esac
+if [ "$NEED_XLIBS" = "1" ]; then
+    case "$PKG_MGR" in
+        apt)    pm_install_deps libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrandr2 libxrender1 libxext6 libxxf86vm1 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 >/dev/null || DEPS_DONE=0 ;;
+        dnf|zypper) pm_install_deps libX11 libxcb libX11-xcb libXcursor libXi libXrandr libXrender libXext libXxf86vm libXinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+        pacman) pm_install_deps libx11 libxcb libxcursor libxi libxrandr libxrender libxext libxxf86vm libxinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
+    esac
+fi
 # GUI smoke deps
 if [ "$GUI_SMOKE" = "1" ]; then
     case "$PKG_MGR" in
@@ -107,16 +123,16 @@ if [ "$GUI_SMOKE" = "1" ]; then
         pacman) pm_install_deps xorg-server-xvfb xorg-xauth xdotool ttf-dejavu >/dev/null || DEPS_DONE=0 ;;
         apk)    pm_install_deps xvfb xauth xdotool font-dejavu >/dev/null || DEPS_DONE=0 ;;
     esac
-    # AppImages do not bundle the X11 client libs the binary links against
-    # (same set the .deb/.rpm declare as Depends) — a real desktop has them,
-    # so the test env must install them explicitly
-    if [ "$PKG_KIND" = "appimage" ]; then
-        case "$PKG_MGR" in
-            apt)    pm_install_deps libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrandr2 libxrender1 libxext6 libxxf86vm1 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 >/dev/null || DEPS_DONE=0 ;;
-            dnf|zypper) pm_install_deps libX11 libxcb libX11-xcb libXcursor libXi libXrandr libXrender libXext libXxf86vm libXinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
-            pacman) pm_install_deps libx11 libxcb libxcursor libxi libxrandr libxrender libxext libxxf86vm libxinerama libxkbcommon libxkbcommon-x11 >/dev/null || DEPS_DONE=0 ;;
-        esac
-    fi
+fi
+# unsquashfs is needed for the AppImage fallback extraction path
+if [ "$PKG_KIND" = "appimage" ]; then
+    case "$PKG_MGR" in
+        apt)    pm_install_deps squashfs-tools >/dev/null || DEPS_DONE=0 ;;
+        dnf)    pm_install_deps squashfs-tools >/dev/null || DEPS_DONE=0 ;;
+        zypper) pm_install_deps squashfs >/dev/null || DEPS_DONE=0 ;;
+        pacman) pm_install_deps squashfs-tools >/dev/null || DEPS_DONE=0 ;;
+        apk)    pm_install_deps squashfs-tools >/dev/null || DEPS_DONE=0 ;;
+    esac
 fi
 [ "$DEPS_DONE" = "1" ] && pass "test-deps" "installed" || fail "test-deps" "could not install test dependencies"
 
@@ -143,7 +159,7 @@ install_pkg() { # path
         rpm)
                  case "$PKG_MGR" in
                      dnf)    dnf install -y -q "$1" >>"$WORK/install.log" 2>&1 ;;
-                     zypper) zypper --no-confirm install -q "$1" >>"$WORK/install.log" 2>&1 ;;
+                     zypper) zypper --non-interactive install -q "$1" >>"$WORK/install.log" 2>&1 ;;
                      yum)    yum install -y "$1" >>"$WORK/install.log" 2>&1 ;;
                      apt)    # i386 Debian-family image: rpm is not native but
                              # is installable; deps are minimal and satisfied
@@ -159,9 +175,21 @@ install_pkg() { # path
                  tar -xzf "$1" -C /opt/rufus-linux --strip-components=1 ;;
         appimage)
                  chmod +x "$1"
-                 APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >>"$WORK/install.log" 2>&1 || true
-                 mkdir -p "$WORK/squashfs-root"
-                 (cd "$WORK" && "$1" --appimage-extract >>"$WORK/install.log" 2>&1) ;;
+                 if APPIMAGE_EXTRACT_AND_RUN=1 "$1" --version >>"$WORK/install.log" 2>&1 \
+                    && (cd "$WORK" && "$1" --appimage-extract >>"$WORK/install.log" 2>&1); then
+                     :
+                 else
+                     # qemu-user cannot execute the static-PIE AppImage
+                     # runtime (ET_DYN without interpreter -> ENOEXEC);
+                     # extract the squashfs payload manually — the layout
+                     # is identical to what --appimage-extract produces
+                     echo "appimage runtime not executable in this environment; extracting squashfs manually" >>"$WORK/install.log"
+                     OFF="$(LC_ALL=C grep -abo 'hsqs' "$1" | head -1 | cut -d: -f1)"
+                     [ -n "$OFF" ] || return 1
+                     dd if="$1" of="$WORK/payload.sqfs" bs=1 skip="$OFF" status=none >>"$WORK/install.log" 2>&1
+                     mkdir -p "$WORK/squashfs-root"
+                     unsquashfs -d "$WORK/squashfs-root" -f "$WORK/payload.sqfs" >>"$WORK/install.log" 2>&1
+                 fi ;;
         *) return 2 ;;
     esac
 }
@@ -191,12 +219,25 @@ bin_path() {
 }
 BIN="$(bin_path)"
 
+# installed version of rufus-linux via the package manager that owns it —
+# used for the upgrade baseline. Querying the DB (not running the old
+# binary) keeps the check meaningful on distros where the PREVIOUS
+# release's binary cannot execute (e.g. v0.2.0 needs a newer glibc than
+# ubuntu 22.04 provides).
+installed_version() {
+    case "$PKG_KIND" in
+        deb)        dpkg-query -W -f='${Version}' rufus-linux 2>/dev/null ;;
+        rpm)        rpm -q --qf '%{VERSION}-%{RELEASE}\n' rufus-linux 2>/dev/null ;;
+        apk)        apk info rufus-linux 2>/dev/null | awk '{print $1}' | sed 's/^rufus-linux-//' ;;
+        pkg.tar.zst) pacman -Q rufus-linux 2>/dev/null | awk '{print $2}' ;;
+        *)          return 1 ;;
+    esac
+}
+
 # upgrade: install the previous-version package first when provided
 if [ -n "$UPGRADE_PKG" ] && [ -f "$UPGRADE_PKG" ]; then
     install_pkg "$UPGRADE_PKG"
-    OLD_BIN="$(bin_path)"
-    run "$OLD_BIN" --version
-    old_ver="$(printf '%s' "$OUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+    old_ver="$(installed_version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
     [ -n "$old_ver" ] && [ "$old_ver" != "$EXPECT_VER" ] \
         && pass "upgrade-baseline" "previous version $old_ver installed" \
         || fail "upgrade-baseline" "could not install/identify previous version (got '${old_ver:-none}')"

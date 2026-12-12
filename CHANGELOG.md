@@ -102,6 +102,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress on stdout, and accepts cancellation as a stdin line — the
   polkit prompt now appears at START instead of at launch.
 
+### Tests
+
+- Package-test harness fixes found by the first full release run:
+  `source=release` jobs now read the run's `release-assets` artifact
+  (the exact files uploaded to the draft) because `gh release download`
+  cannot read draft releases; upgrade baselines query the package
+  database instead of executing the previous release's binary (v0.2.0
+  binaries need a newer glibc than some test distros provide); i686
+  jobs moved to `i386/debian:12` (`i386/ubuntu:22.04` has no manifest);
+  zypper invocations use the global `--non-interactive` flag;
+  tar.gz/rpm-on-apt/AppImage test environments install the X11 client
+  libs the binary links against; the aarch64 AppImage is verified by
+  extracting its squashfs payload manually because qemu-user cannot
+  execute the static-PIE AppImage runtime; the QEMU pkexec job builds
+  its cloud-init seed ISO with genisoimage (cloud-localds rejects extra
+  payload files).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
