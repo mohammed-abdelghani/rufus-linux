@@ -129,6 +129,10 @@ jobs:
     name: attest build provenance
     runs-on: ubuntu-24.04
     needs: collect
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:

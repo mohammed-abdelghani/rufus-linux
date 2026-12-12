@@ -3,7 +3,10 @@ name: Package tests
 # Per-package tests: every release artifact is installed and exercised inside
 # a clean environment of its target system BEFORE the release is published.
 #
-#   source=release   (release.yml): download assets from the draft release
+#   source=release   (release.yml): the release-assets artifact — the exact
+#                    files uploaded to the draft release (`gh release download`
+#                    cannot read drafts; upgrade checks still fetch the
+#                    previously PUBLISHED tag via gh)
 #   source=artifacts (ci.yml PRs):  download the dist-* build artifacts
 #
 # Every result is labeled with its environment: "Container",
@@ -20,7 +23,7 @@ on:
         type: string
         default: ""
       source:
-        description: "release | artifacts"
+        description: "release (release-assets artifact; only inside the Release workflow) | artifacts (dist-* artifacts)"
         required: false
         type: string
         default: "release"
@@ -41,6 +44,12 @@ on:
         default: "full"
         type: choice
         options: [full, smoke]
+      source:
+        description: "release (needs the Release workflow's release-assets artifact) | artifacts (needs dist-* artifacts)"
+        required: false
+        default: "release"
+        type: choice
+        options: [release, artifacts]
 
 permissions:
   contents: read
@@ -117,17 +126,22 @@ jobs:
 
       - name: Fetch package + checksums
         if: env.SOURCE == 'release' && (inputs.subset == 'full' || matrix.smoke)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dl
+
+      - name: Fetch previous release package + verify checksums
+        if: env.SOURCE == 'release' && (inputs.subset == 'full' || matrix.smoke)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          mkdir -p dl results
-          PATTERNS=(-p "${{ matrix.pkg }}" -p "SHA256SUMS.txt")
+          # upgrade checks need the previously PUBLISHED release assets
           if [ -n "${{ matrix.upgrade }}" ]; then
-            PATTERNS+=(-p "${{ matrix.upgrade }}")
+            gh release download "$PREV_TAG" --repo "${{ github.repository }}" \
+              -p "${{ matrix.upgrade }}" --dir dl --clobber
           fi
-          gh release download "$TAG" --repo "${{ github.repository }}" \
-            "${PATTERNS[@]}" --dir dl --clobber
           # verify the artifact under test against the release manifest
           (cd dl && grep " ${{ matrix.pkg }}\$" SHA256SUMS.txt | sha256sum -c -)
 
@@ -212,19 +226,17 @@ jobs:
             cloud-image-utils xorriso genisoimage e2fsprogs util-linux
 
       - name: Fetch .deb + checksums
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: env.SOURCE == 'release'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: vm/dl
+
+      - name: Verify checksum
+        if: env.SOURCE == 'release'
         run: |
           set -euxo pipefail
-          mkdir -p vm/dl
-          if [ "$SOURCE" = "release" ]; then
-            gh release download "$TAG" --repo "${{ github.repository }}" \
-              --pattern "rufus-linux_0.3.0-5_amd64.deb" --pattern "SHA256SUMS.txt" \
-              --dir vm/dl --clobber
-            (cd vm/dl && grep " rufus-linux_0.3.0-5_amd64.deb\$" SHA256SUMS.txt | sha256sum -c -)
-          else
-            exit 0  # smoke subset skips the VM test
-          fi
+          (cd vm/dl && grep " rufus-linux_0.3.0-5_amd64.deb\$" SHA256SUMS.txt | sha256sum -c -)
 
       - name: Download cloud image (cached)
         if: env.SOURCE == 'release'
@@ -356,18 +368,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Fetch a valid package for corruption
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euxo pipefail
-          mkdir -p canary
-          if [ "$SOURCE" = "release" ]; then
-            gh release download "$TAG" --repo "${{ github.repository }}" \
-              --pattern "rufus-linux-v0.3.0-x86_64.tar.gz" --pattern "SHA256SUMS.txt" \
-              --dir canary --clobber
-          else
-            exit 0
-          fi
+        if: env.SOURCE == 'release'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: canary
 
       - name: Canary 1 — corrupted checksum must fail verification
         if: env.SOURCE == 'release'
@@ -413,8 +418,6 @@ jobs:
         if: env.SOURCE == 'release'
         run: |
           set -euxo pipefail
-          gh release download "$TAG" --repo "${{ github.repository }}" \
-            --pattern "rufus-linux_0.3.0-5_amd64.deb" --dir canary --clobber
           # corrupt a byte inside the ar archive payload
           printf 'X' | dd of=canary/rufus-linux_0.3.0-5_amd64.deb bs=1 seek=2000 conv=notrunc status=none
           set +e
