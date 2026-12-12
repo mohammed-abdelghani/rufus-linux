@@ -86,6 +86,15 @@ echo "=== package test: $PKG_NAME ($PKG_KIND) on $DISTRO_ID/$ARCH_LABEL [$ENV_LA
 DEPS_DONE=1
 case "$PKG_MGR" in
     apt)    pm_install_deps ca-certificates >/dev/null || DEPS_DONE=0 ;;
+    yum)
+        # CentOS 7 is EOL: mirror.centos.org no longer resolves. Point the
+        # repos at the vault archive before any install touches them.
+        if ls /etc/yum.repos.d/*.repo >/dev/null 2>&1; then
+            sed -i -e 's|^mirrorlist=|#mirrorlist=|' \
+                   -e 's|^# *baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' \
+                   -e 's|\$releasever|7.9.2009|g' \
+                   /etc/yum.repos.d/*.repo 2>/dev/null || true
+        fi ;;
     dnf|zypper|pacman|apk) : ;;
 esac
 # loop + filesystem check tools for the write test
@@ -168,8 +177,8 @@ install_pkg() { # path
                              # libs-resolve check verifies real linkage instead
                              apt-get update -qq >>"$WORK/install.log" 2>&1
                              apt-get install -y -qq rpm >>"$WORK/install.log" 2>&1
-                             rpm -i --nodeps "$1" >>"$WORK/install.log" 2>&1 ;;
-                     *)      rpm -i "$1" >>"$WORK/install.log" 2>&1 ;;
+                                     rpm -U --nodeps "$1" >>"$WORK/install.log" 2>&1 ;;
+                     *)      rpm -U "$1" >>"$WORK/install.log" 2>&1 ;;
                  esac ;;
         apk)     apk add --allow-untrusted "$1" >>"$WORK/install.log" 2>&1 ;;
         pkg.tar.zst) pacman -U --noconfirm --needed "$1" >>"$WORK/install.log" 2>&1 ;;
