@@ -100,8 +100,8 @@ jobs:
           - { id: apk-x86_64-alpine321,   image: alpine:3.21,           pkg: "rufus-linux-0.3.0-r1.apk",                 kind: apk,          mgr: apk,    arch: x86_64,  distro: "alpine:3.21",      static: "1", gui: "0", write: "1", smoke: true }
           - { id: musl-x86_64-alpine321,  image: alpine:3.21,           pkg: "rufus-linux-v0.3.0-x86_64-musl.tar.gz",    kind: musl-tar,     mgr: apk,    arch: x86_64,  distro: "alpine:3.21",      static: "1", gui: "0", write: "1", smoke: true }
           # ---------- i686 (32-bit) ----------
-          - { id: deb-i386-ubuntu2204,    image: i386/ubuntu:22.04,     pkg: "rufus-linux_0.3.0-5_i386.deb",             kind: deb,          mgr: apt,    arch: i686,    distro: "ubuntu:22.04 (i386)", static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_i386.deb" }
-          - { id: rpm-i686-ubuntu2204,    image: i386/ubuntu:22.04,     pkg: "rufus-linux-0.3.0-5.i686.rpm",             kind: rpm,          mgr: apt,    arch: i686,    distro: "ubuntu:22.04 (i386)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.i686.rpm" }
+          - { id: deb-i386-debian12,      image: i386/debian:12,     pkg: "rufus-linux_0.3.0-5_i386.deb",             kind: deb,          mgr: apt,    arch: i686,    distro: "debian:12 (i386)", static: "0", gui: "1", write: "1", upgrade: "rufus-linux_0.2.0-5_i386.deb" }
+          - { id: rpm-i686-debian12,      image: i386/debian:12,     pkg: "rufus-linux-0.3.0-5.i686.rpm",             kind: rpm,          mgr: apt,    arch: i686,    distro: "debian:12 (i386)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux-0.2.0-5.i686.rpm" }
           - { id: musl-i686-alpine321,    image: i386/alpine:3.21,      pkg: "rufus-linux-v0.3.0-i686-musl.tar.gz",     kind: musl-tar,     mgr: apk,    arch: i686,    distro: "alpine:3.21 (x86)", static: "1", gui: "0", write: "1", experimental: true }
           # ---------- armv7 ----------
           - { id: deb-armhf-ubuntu2204,   image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux_0.3.0-5_armhf.deb",            kind: deb,          mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", upgrade: "rufus-linux_0.2.0-5_armhf.deb", qemu: true }
@@ -284,8 +284,9 @@ jobs:
           instance-id: rufus-pkgtest-001
           local-hostname: rufus-pkgtest
           EOF
-          # the seed dir must be attached as a cdrom; files land at its root
-          cloud-localds vm/seed.iso vm/seed/user-data vm/seed/meta-data vm/seed/rufus-test.sh vm/seed/rufus-linux_0.3.0-5_amd64.deb
+          # cloud-localds only accepts user-data/meta-data; build the nocloud
+          # seed ISO directly so the guest script + .deb land at the root
+          (cd vm/seed && genisoimage -quiet -o ../seed.iso -V cidata -r -J .)
 
       - name: Boot VM and run pkexec helper test
         if: env.SOURCE == 'release'
