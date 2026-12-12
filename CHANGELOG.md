@@ -92,12 +92,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Arch PKGBUILD declared a `libx11-xcb` dependency that does not
   exist on Arch (libX11-xcb.so.1 ships inside `libx11`), making the
   package uninstallable; the dep is removed.
-- RPM packages declared their X11 dependencies by distro-specific package
-  names (`libX11`, `libxcb`, …) which openSUSE Tumbleweed renamed
-  (`libX11-6`, `libxcb1`, …), leaving `Requires` unresolvable there —
-  `zypper install` aborted with "nothing provides 'libX11'". The rpm now
-  requires the shared-library sonames (`libX11.so.6`, `libxcb.so.1`, …),
-  which every rpm-based distro resolves to the right package.
+- RPM `Requires` listed twelve X11 libraries by distro package name.
+  That broke three ways: openSUSE Tumbleweed/Leap renamed the packages
+  (`libX11` → `libX11-6`, …) making deps unresolvable; yum on CentOS 7
+  resolved the unqualified sonames to 32-bit multilib libraries the
+  x86_64 binary cannot use; and no package in the Fedora aarch64 repos
+  provides `libxkbcommon`, making the package uninstallable there even
+  though the binary never links it. The rpm now requires only the two
+  libraries the binary actually links (`libX11.so.6`,
+  `libX11-xcb.so.1`), as sonames with a `(64bit)` ISA qualifier on
+  64-bit builds so multilib solvers pick the right arch; rpm resolves
+  the rest transitively.
+- The GUI found no usable font on openSUSE: `dejavu-fonts` and
+  `liberation-fonts` install `DejaVuSans.ttf`/`LiberationSans-*.ttf`
+  directly under `/usr/share/fonts/truetype/` (CamelCase, no family
+  subdirectory), a layout the font search did not cover. Those paths
+  are now probed, so the GUI starts on openSUSE/Tumbleweed/Leap.
 
 ### Changed
 
@@ -125,10 +135,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rpm -U --nodeps` (rpm's dep check cannot see apt-installed libraries —
   `libs-resolve` verifies real linkage — and `-U` replaces files on
   upgrade instead of conflicting); the CentOS 7 job repoints the EOL
-  mirror.centos.org repos at vault.centos.org; the QEMU pkexec job builds
+  mirror.centos.org repos at vault.centos.org; zypper package removal
+  uses `--non-interactive` (`--no-confirm` is not a valid zypper flag
+  and the uninstall silently did nothing); the QEMU pkexec job builds
   its cloud-init seed ISO with genisoimage (cloud-localds rejects extra
-  payload files) and boots with `-accel kvm:tcg` because /dev/kvm can
-  exist yet be inaccessible on the runner.
+  payload files), boots with `-machine accel=kvm:tcg` because /dev/kvm
+  can exist yet be inaccessible on the runner, gives the virtual USB
+  disk 128 MiB (FAT32 needs >= ~33 MiB after partitioning — the helper
+  correctly refused a 32 MiB target), and excludes the root-owned
+  `lost+found` directory from the uploaded report artifacts.
 
 ## [0.2.0] - 2026-12-09
 

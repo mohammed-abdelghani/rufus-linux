@@ -304,6 +304,19 @@ jobs:
           # (ruby and rpm were installed in the toolchain step)
           sudo gem install fpm --no-document
 
+          # rpm Requires: only the shared libs the binary links directly
+          # (rpm resolves transitive deps itself). Sonames are used instead
+          # of distro package names because those differ across rpm
+          # distros (openSUSE Tumbleweed ships libX11-6, not libX11).
+          # On 64-bit rpms the require carries the (64bit) ISA flag so
+          # multilib solvers (yum on CentOS) cannot pick 32-bit providers;
+          # 32-bit distros have no multilib and their providers often offer
+          # the soname unqualified, so those requires stay unqualified.
+          case "$RPM_ARCH" in
+            x86_64|aarch64|riscv64) RPM_ISA="()(64bit)" ;;
+            *)                       RPM_ISA="" ;;
+          esac
+
           fpm -s dir -t deb \
             -n rufus-linux -v "$VERSION" --iteration 5 \
             -a "$DEB_ARCH" \
@@ -341,18 +354,8 @@ jobs:
             --url "$HOMEPAGE" \
             --description "Rufus-compatible bootable USB creator for Linux" \
             --depends "glibc >= ${FLOOR}" \
-            --depends libX11.so.6 \
-            --depends libxcb.so.1 \
-            --depends libX11-xcb.so.1 \
-            --depends libXcursor.so.1 \
-            --depends libXi.so.6 \
-            --depends libXrandr.so.2 \
-            --depends libXrender.so.1 \
-            --depends libXext.so.6 \
-            --depends libXxf86vm.so.1 \
-            --depends libXinerama.so.1 \
-            --depends libxkbcommon.so.0 \
-            --depends libxkbcommon-x11.so.0 \
+            --depends "libX11.so.6${RPM_ISA}" \
+            --depends "libX11-xcb.so.1${RPM_ISA}" \
             --rpm-tag 'Recommends: dejavu-sans-fonts' \
             --rpm-tag 'Recommends: liberation-fonts' \
             -C dist/stage usr

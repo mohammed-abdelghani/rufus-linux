@@ -212,7 +212,7 @@ uninstall_pkg() {
         rpm)
                  case "$PKG_MGR" in
                      dnf)    dnf remove -y -q rufus-linux >/dev/null 2>&1 ;;
-                     zypper) zypper --no-confirm remove -q rufus-linux >/dev/null 2>&1 ;;
+                     zypper) zypper --non-interactive remove rufus-linux >/dev/null 2>&1 ;;
                      yum)    yum remove -y rufus-linux >/dev/null 2>&1 ;;
                      *)      rpm -e rufus-linux >/dev/null 2>&1 ;;
                  esac ;;

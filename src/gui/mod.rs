@@ -332,6 +332,16 @@ const PRIMARY_FONTS: &[(&str, &str)] = &[
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
     ),
+    // openSUSE (dejavu-fonts / liberation-fonts) layout: files sit
+    // directly under truetype/ with CamelCase names, no family subdir
+    (
+        "/usr/share/fonts/truetype/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf",
+    ),
+    (
+        "/usr/share/fonts/truetype/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/LiberationSans-Bold.ttf",
+    ),
     // Fedora liberation-sans package layout
     (
         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
@@ -341,7 +351,7 @@ const PRIMARY_FONTS: &[(&str, &str)] = &[
 
 /// Directories scanned for per-script fallback fonts (Debian/Ubuntu Noto
 /// packaging paths; best-effort, missing entries are skipped silently).
-const FALLBACK_DIRS: [&str; 7] = [
+const FALLBACK_DIRS: [&str; 8] = [
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/opentype/noto",
     "/usr/share/fonts/noto",
@@ -349,6 +359,8 @@ const FALLBACK_DIRS: [&str; 7] = [
     "/usr/share/fonts/dejavu",
     "/usr/share/fonts/TTF",
     "/usr/share/fonts/noto-cjk",
+    // openSUSE keeps font files directly under truetype/ (no family dir)
+    "/usr/share/fonts/truetype",
 ];
 
 fn load_font_entry(path: &str) -> Option<FontEntry> {

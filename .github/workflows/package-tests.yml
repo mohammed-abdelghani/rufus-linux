@@ -258,7 +258,9 @@ jobs:
           qemu-img convert -O raw "$IMG" vm/disk.img
           # grow so cloud-init + package install have room
           qemu-img resize vm/disk.img +4G
-          truncate -s 32M vm/usb-target.img
+          # FAT32 needs >= ~33 MiB after the helper's partitioning; 32M was
+          # too small and the helper correctly refused the write
+          truncate -s 128M vm/usb-target.img
           truncate -s 32M vm/result.img
 
       - name: Build cloud-init seed + guest script
@@ -323,7 +325,10 @@ jobs:
           # not hard-fail here; the Evaluate step reports the real verdict
           sudo mount -o ro "$PART" vm/mnt 2>/dev/null || sudo mount -o ro "$LOOP" vm/mnt 2>/dev/null || true
           ls -la vm/mnt || true
-          sudo cp -r vm/mnt/* vm/out/ 2>/dev/null || true
+          # copy only the report files — lost+found is root-owned mode 700
+          # and breaks the artifact upload with EACCES
+          sudo cp vm/mnt/report.txt vm/out/ 2>/dev/null || true
+          sudo cp vm/mnt/sfdisk.txt vm/out/ 2>/dev/null || true
           sudo umount vm/mnt || true
           sudo losetup -d "$LOOP" || true
           cat vm/out/report.txt 2>/dev/null || echo "NO REPORT — see serial.log artifact"
