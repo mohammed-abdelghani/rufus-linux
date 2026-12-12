@@ -3,7 +3,7 @@
 //!
 //! Honesty rules enforced here:
 //! * every automated row is labeled "Emulated (QEMU)";
-//! * "Real hardware" rows come ONLY from tests/hardware-reports/*.json;
+//! * "Real hardware" rows come ONLY from test/hardware-reports/*.json;
 //! * with no hardware reports the section says so explicitly.
 
 use crate::report::{Report, Status};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use std::fs;
 use std::path::Path;
 
-/// Schema of a human-submitted hardware report (tests/hardware-reports/*.json).
+/// Schema of a human-submitted hardware report (test/hardware-reports/*.json).
 #[derive(Debug, Clone, Deserialize)]
 pub struct HardwareReport {
     pub date: String,

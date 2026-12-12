@@ -304,14 +304,17 @@ jobs:
           # (ruby and rpm were installed in the toolchain step)
           sudo gem install fpm --no-document
 
-          # rpm Requires: only the shared libs the binary links directly
-          # (rpm resolves transitive deps itself). Sonames are used instead
-          # of distro package names because those differ across rpm
-          # distros (openSUSE Tumbleweed ships libX11-6, not libX11).
-          # On 64-bit rpms the require carries the (64bit) ISA flag so
-          # multilib solvers (yum on CentOS) cannot pick 32-bit providers;
-          # 32-bit distros have no multilib and their providers often offer
-          # the soname unqualified, so those requires stay unqualified.
+          # rpm Requires: the shared libs winit dlopens for its X11 backend
+          # plus the two the binary links directly (readelf NEEDED) —
+          # libX11, libX11-xcb, libxcb and the seven extension libs below.
+          # Sonames are used instead of distro package names because those
+          # differ across rpm distros (openSUSE Tumbleweed ships libX11-6,
+          # not libX11). On 64-bit rpms the require carries the (64bit) ISA
+          # flag so multilib solvers (yum on CentOS) cannot pick 32-bit
+          # providers; 32-bit distros have no multilib and their providers
+          # often offer the soname unqualified, so those stay unqualified.
+          # libxkbcommon{,-x11} are only Recommends: Fedora aarch64 does
+          # not provide them and the package must stay installable there.
           case "$RPM_ARCH" in
             x86_64|aarch64|riscv64) RPM_ISA="()(64bit)" ;;
             *)                       RPM_ISA="" ;;
@@ -356,6 +359,16 @@ jobs:
             --depends "glibc >= ${FLOOR}" \
             --depends "libX11.so.6${RPM_ISA}" \
             --depends "libX11-xcb.so.1${RPM_ISA}" \
+            --depends "libxcb.so.1${RPM_ISA}" \
+            --depends "libXcursor.so.1${RPM_ISA}" \
+            --depends "libXi.so.6${RPM_ISA}" \
+            --depends "libXrandr.so.2${RPM_ISA}" \
+            --depends "libXrender.so.1${RPM_ISA}" \
+            --depends "libXext.so.6${RPM_ISA}" \
+            --depends "libXxf86vm.so.1${RPM_ISA}" \
+            --depends "libXinerama.so.1${RPM_ISA}" \
+            --rpm-tag "Recommends: libxkbcommon.so.0${RPM_ISA}" \
+            --rpm-tag "Recommends: libxkbcommon-x11.so.0${RPM_ISA}" \
             --rpm-tag 'Recommends: dejavu-sans-fonts' \
             --rpm-tag 'Recommends: liberation-fonts' \
             -C dist/stage usr

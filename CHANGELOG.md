@@ -97,12 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`libX11` → `libX11-6`, …) making deps unresolvable; yum on CentOS 7
   resolved the unqualified sonames to 32-bit multilib libraries the
   x86_64 binary cannot use; and no package in the Fedora aarch64 repos
-  provides `libxkbcommon`, making the package uninstallable there even
-  though the binary never links it. The rpm now requires only the two
-  libraries the binary actually links (`libX11.so.6`,
-  `libX11-xcb.so.1`), as sonames with a `(64bit)` ISA qualifier on
-  64-bit builds so multilib solvers pick the right arch; rpm resolves
-  the rest transitively.
+  provides `libxkbcommon`, making the package uninstallable there.
+  The rpm now requires the ten libraries winit dlopens for its X11
+  backend plus the two the binary links (`libX11.so.6`,
+  `libX11-xcb.so.1`, `libxcb.so.1`, `libXcursor.so.1`, `libXi.so.6`,
+  `libXrandr.so.2`, `libXrender.so.1`, `libXext.so.6`,
+  `libXxf86vm.so.1`, `libXinerama.so.1`) as sonames with a `(64bit)`
+  ISA qualifier on 64-bit builds; `libxkbcommon{,-x11}` moved to
+  `Recommends` so the package stays installable where they are absent
+  (transitive deps are resolved by rpm itself).
 - The GUI found no usable font on openSUSE: `dejavu-fonts` and
   `liberation-fonts` install `DejaVuSans.ttf`/`LiberationSans-*.ttf`
   directly under `/usr/share/fonts/truetype/` (CamelCase, no family

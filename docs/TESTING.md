@@ -6,16 +6,16 @@ How rufus-linux is tested, what the results mean, and how to add coverage.
 
 | Layer | Command | What it covers |
 |---|---|---|
-| Unit tests | `cargo test --locked` | parsers (ISO9660, MBR, GPT, FAT32, BCD), boot-image patchers, layout math, locale tables, download helpers. No root or block devices needed. |
+| Unit tests | `./test/run unit` (`cargo test --locked` underneath) | parsers (ISO9660, MBR, GPT, FAT32, BCD), boot-image patchers, layout math, locale tables, download helpers. No root or block devices needed. |
 | Lint / format | `cargo clippy --locked -- -D warnings`, `cargo fmt --check` | code quality gates, run in CI on every pull request |
 | License check | `cargo deny check` | dependency license allow-list |
 | Docs check | `./scripts/check-docs.sh` | wording rules and documentation index consistency |
-| End-to-end | `cargo xtask e2e` | real writes inside QEMU guests (see below) |
+| End-to-end | `./test/run e2e` | real writes inside QEMU guests (see below) |
 
-## End-to-end suite (`cargo xtask e2e`)
+## End-to-end suite (`./test/run e2e`)
 
-The e2e suite lives in `xtask/` (a separate crate so the main build stays
-fast) and `tests/e2e/`. For every scenario it:
+The e2e suite lives in `test/xtask/` (a separate crate so the main build stays
+fast) and `test/e2e/`. For every scenario it:
 
 1. creates a sparse target disk image,
 2. boots the host kernel inside QEMU with a purpose-built initramfs
@@ -26,7 +26,7 @@ fast) and `tests/e2e/`. For every scenario it:
 4. runs `rufus-linux write` inside the guest with real root privileges and
    real `/dev/sdX`-style device nodes,
 5. dumps the partition table (`sfdisk -d`) and compares it against golden
-   files in `tests/e2e/golden/`,
+   files in `test/e2e/golden/`,
 6. runs filesystem checks (`fsck.vfat -n`, `fsck.exfat -n`, NTFS mount
    checks, `fsck.ext4` for the persistence partition),
 7. mounts the result read-only and verifies file contents against the
@@ -42,10 +42,10 @@ in every report; they say nothing about physical hardware.
 
 ```sh
 cargo build --release --locked   # the binary under test
-cargo xtask e2e                  # quick matrix (pull-request size)
-cargo xtask e2e --mode full      # every scenario
-cargo xtask e2e --filter ntfs    # substring filter on scenario ids
-cargo xtask --help               # list/generate/docs subcommands
+./test/run e2e                     # quick matrix (pull-request size)
+./test/run e2e --mode full         # every scenario
+./test/run e2e --filter ntfs       # substring filter on scenario ids
+cargo xtask --help                  # list/generate/docs subcommands
 ```
 
 Requirements: QEMU (`qemu-system-x86`), SeaBIOS and OVMF firmware, busybox,
@@ -53,10 +53,10 @@ the filesystem tools the scenarios exercise (`dosfstools`, `ntfs-3g`,
 `exfatprogs`, `wimtools`, `e2fsprogs`), `sfdisk`/`fdisk`, `genisoimage` or
 `xorriso`, `curl`, and `/dev/kvm` for reasonable speed (TCG works with
 longer timeouts). The initramfs is built automatically and cached under
-`tests/e2e/cache/`.
+`test/e2e/cache/`.
 
 Useful flags: `--keep` preserves per-scenario artifacts (serial logs, disk
-images, QEMU screenshots) under `tests/e2e/cache/run/<scenario>/`;
+images, QEMU screenshots) under `test/e2e/cache/run/<scenario>/`;
 `--report-dir DIR` chooses where `report.json`, `report.md` and
 `junit.xml` are written; `--update-golden` rewrites golden partition-table
 dumps after an intentional layout change.
@@ -67,7 +67,7 @@ Each run writes `report.json` (machine-readable), `report.md` (human
 summary) and `junit.xml` (CI-friendly). `report.md` lists every scenario
 with its result, environment label and, for failures, the failing check,
 expected vs actual, the last lines of the guest log and a ready-to-run
-reproduction command (`cargo xtask e2e --filter <id> --keep`). Any failed
+reproduction command (`./test/run e2e --filter <id> --keep`). Any failed
 scenario makes the command exit non-zero.
 
 ### Retry policy
@@ -80,7 +80,7 @@ fixed per stage.
 
 The runner refuses to run a scenario unless the target device node is one
 it created itself inside the guest (a virtual disk with the harness serial
-`E2E00000001`). Unit tests in `xtask/src/safety.rs` prove the guard
+`E2E00000001`). Unit tests in `test/xtask/src/safety.rs` prove the guard
 rejects host disks.
 
 ### Canary tests
@@ -107,7 +107,7 @@ detects it and records KVM vs TCG in the report environment section.
 
 The e2e suite tests the binary; the package-tests workflow tests the
 **artifacts users actually install**. One job per
-package x distro x arch runs `tests/package/in-container.sh` inside a
+package x distro x arch runs `test/package/in-container.sh` inside a
 privileged container of the target distro:
 
 - install via the native package manager (`apt`, `rpm`, `pacman`,
@@ -136,7 +136,7 @@ but non-blocking. See docs/PACKAGING.md for reproducing a single test.
 
 ## Scenario coverage and exclusions
 
-`xtask/src/scenario.rs` generates the matrix programmatically:
+`test/xtask/src/scenario.rs` generates the matrix programmatically:
 
 - modes: ISO contents, raw DD (`.img`, `.img.gz`), non-bootable format,
   FreeDOS, Windows To Go (synthetic WIM fixture — real Windows media is
@@ -179,8 +179,8 @@ emulation. To report a test:
    (machine model, firmware mode, Secure Boot state, USB device model,
    ISO, settings, result, notes, `rufus.log` attached).
 3. A maintainer validates the report against
-   `tests/hardware-reports/schema.json` and converts it into
-   `tests/hardware-reports/*.json` with
+   `test/hardware-reports/schema.json` and converts it into
+   `test/hardware-reports/*.json` with
    `scripts/hardware-report.py`.
 
 `docs/TEST-RESULTS.md` lists these under "Real-hardware tests" separately

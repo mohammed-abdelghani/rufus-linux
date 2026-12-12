@@ -21,7 +21,7 @@ see [Testing](TESTING.md) for what that does and does not cover.
 | Missing optional helpers (`mkfs.ntfs`, `wimlib-imagex`, ...) produce a clear error instead of a crash | e2e `failure-missing-mkfs-ntfs` |
 | Cooperative cancel (STOP) aborts the write mid-operation | engine `check_cancel` calls in `src/engine.rs`; e2e cancel scenarios |
 | 4Kn-sector devices are refused for partitioned modes; raw/DD writes still work | e2e `device-virtio4k-refusal`, `raw-virtio4k-ok` |
-| The harness itself cannot touch host disks: the e2e runner only accepts guest-created virtual devices | `xtask/src/safety.rs` unit tests |
+| The harness itself cannot touch host disks: the e2e runner only accepts guest-created virtual devices | `test/xtask/src/safety.rs` unit tests |
 
 ## Privilege model
 

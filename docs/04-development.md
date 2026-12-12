@@ -33,7 +33,7 @@ The project is a single crate. The commands used by CI are:
 cargo fmt --check
 cargo build --locked --release
 cargo clippy -- -D warnings
-cargo test
+./test/run unit
 ```
 
 Additional repository checks:

@@ -18,7 +18,7 @@ VER="${TAG#v}"
 CHANGELOG="$CHANGELOG_DIR/CHANGELOG.md"
 [ -f "$CHANGELOG" ] || { echo "gen-release-notes: $CHANGELOG missing" >&2; exit 1; }
 
-# per-package report.md produced by tests/package/merge-report.py
+# per-package report.md produced by test/package/merge-report.py
 PKG_MD="$(find "$PKG_REPORT_DIR" -name report.md | head -1)"
 [ -n "$PKG_MD" ] && [ -f "$PKG_MD" ] || { echo "gen-release-notes: no report.md under $PKG_REPORT_DIR" >&2; exit 1; }
 [ -f "$E2E_REPORT" ] || { echo "gen-release-notes: $E2E_REPORT missing" >&2; exit 1; }
@@ -63,7 +63,7 @@ of its target system before this release was published. Environments are
 labeled honestly: **Container** (clean distro image), **Emulated (QEMU
 user-mode)** (foreign-arch container via binfmt) and **Emulated (QEMU
 system)** (full VM). None of these is real hardware; real-hardware
-reports live in \`tests/hardware-reports/\`.
+reports live in \`test/hardware-reports/\`.
 
 $PKG_TABLE
 

@@ -39,8 +39,8 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy -- -D warnings
 
-      - name: Tests (no root needed)
-        run: cargo test
+      - name: Unit tests (no root needed)
+        run: ./test/run unit
 
       - name: Check documentation
         run: ./scripts/check-docs.sh
@@ -48,15 +48,15 @@ jobs:
       - name: Check version consistency
         run: ./scripts/check-version.sh
 
-      # the e2e harness is a separate crate (xtask/) — keep it clean too
+      # the e2e harness is a separate crate (test/xtask/) — keep it clean too
       - name: xtask formatting
-        run: cargo fmt --check --manifest-path xtask/Cargo.toml
+        run: cargo fmt --check --manifest-path test/xtask/Cargo.toml
 
       - name: xtask clippy
-        run: cargo clippy --manifest-path xtask/Cargo.toml --locked -- -D warnings
+        run: cargo clippy --manifest-path test/xtask/Cargo.toml --locked -- -D warnings
 
       - name: xtask tests
-        run: cargo test --manifest-path xtask/Cargo.toml --locked
+        run: ./test/run unit-xtask
 
   # Mirrors the x86_64 leg of release.yml so a broken zigbuild/glibc-floor
   # configuration is caught on every PR instead of at tag time. The cross

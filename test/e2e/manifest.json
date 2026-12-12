@@ -1,5 +1,5 @@
 {
-  "comment": "ISO/image fixtures for the e2e suite. Every entry is pinned by SHA-256; downloads happen once into tests/e2e/cache/isos/ and are verified before use. CI never depends on live distro servers for correctness — only for the initial fetch (cached afterwards).",
+  "comment": "ISO/image fixtures for the e2e suite. Every entry is pinned by SHA-256; downloads happen once into test/e2e/cache/isos/ and are verified before use. CI never depends on live distro servers for correctness — only for the initial fetch (cached afterwards).",
   "images": [
     {
       "id": "alpine",

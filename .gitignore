@@ -7,12 +7,12 @@ test/*.iso
 .DS_Store
 
 # e2e test artifacts (images, caches, reports)
-tests/e2e/cache/
+test/e2e/cache/
 *.img
 *.qcow2
 
 # e2e run reports
-tests/e2e/reports/
+test/e2e/reports/
 
 # package-test local artifacts
 dist/

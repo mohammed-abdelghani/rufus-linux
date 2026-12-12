@@ -63,7 +63,7 @@ Write operations require root or `pkexec`. The GUI itself runs unprivileged: STA
 ```sh
 cargo fmt --check
 cargo clippy -- -D warnings
-cargo test
+./test/run unit
 cargo deny check licenses
 ```
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Convert a 'Hardware test report' GitHub issue into a validated
-tests/hardware-reports/*.json file.
+test/hardware-reports/*.json file.
 
 Usage:
-    scripts/hardware-report.py ISSUE_JSON [--out tests/hardware-reports]
+    scripts/hardware-report.py ISSUE_JSON [--out test/hardware-reports]
 
 ISSUE_JSON is a JSON file with the issue's form fields, e.g. produced by:
 
@@ -16,7 +16,7 @@ The script understands two input shapes:
     "### Label\\n\\nvalue" sections), or
   * a JSON object mapping field ids to values.
 
-It validates the result against tests/hardware-reports/schema.json and
+It validates the result against test/hardware-reports/schema.json and
 writes <slug>-<date>.json. Fails loudly on missing/invalid fields.
 """
 

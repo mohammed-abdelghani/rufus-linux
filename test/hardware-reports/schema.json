@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mohammed-abdelghani/rufus-linux/tests/hardware-reports/schema.json",
+  "$id": "https://github.com/mohammed-abdelghani/rufus-linux/test/hardware-reports/schema.json",
   "title": "rufus-linux hardware test report",
   "description": "A human-submitted real-hardware test result. These files are the ONLY source of 'Real hardware' rows in docs/TEST-RESULTS.md.",
   "type": "object",

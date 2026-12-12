@@ -164,12 +164,13 @@ Launch the GUI:
 ### Test
 
 ```sh
+./test/run unit              # unit tests (main crate)
+./test/run unit-xtask        # unit tests (e2e harness crate)
+./test/run e2e               # emulated end-to-end matrix (needs QEMU)
 cargo fmt --check
 cargo clippy -- -D warnings
-cargo test
 cargo deny check licenses
 ./scripts/check-docs.sh
-cargo xtask e2e            # emulated end-to-end matrix (needs QEMU)
 ```
 
 Expected result: all commands exit successfully. The unit tests do not require root or real block devices; the e2e suite runs the real binary inside QEMU guests — see [Testing](docs/TESTING.md).
@@ -178,15 +179,20 @@ Expected result: all commands exit successfully. The unit tests do not require r
 
 ```text
 .
-├── src/                  Rust source and tests
+├── src/                  Rust source (product code only)
 │   ├── gui/              graphical interface
 │   └── locale/           generated localization tables
 ├── assets/               bundled boot assets and icons
 ├── packaging/            desktop entry, icon, AppStream metadata
 ├── docs/                 project documentation
 ├── scripts/              repository checks
-├── tests/                e2e fixtures, goldens, hardware reports
-├── xtask/                e2e harness crate (cargo xtask)
+└── test/                 ALL tests: unit, e2e harness, fixtures, goldens
+    ├── run                test dispatcher (see test/README.md)
+    ├── unit/              unit tests extracted from src/
+    ├── e2e/               e2e fixtures, goldens, reports
+    ├── package/           per-package install/upgrade test scripts
+    ├── hardware-reports/  human-submitted real-hardware reports
+    └── xtask/             e2e harness crate (cargo xtask)
 ├── .github/              CI, e2e and release workflows, issue templates
 ├── Cargo.toml            package metadata and dependencies
 ├── Cargo.lock            locked dependency graph

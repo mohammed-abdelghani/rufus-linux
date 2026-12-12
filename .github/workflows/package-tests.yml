@@ -197,7 +197,7 @@ jobs:
             -e PKG_PATH -e PKG_KIND -e PKG_MGR -e EXPECT_STATIC -e GUI_SMOKE \
             -e WRITE_TEST -e UPGRADE_PKG -e EXPERIMENTAL -e EXPECT_VER -e ISO_PATH \
             -e RESULT_JSON -e DISTRO_ID -e ARCH_LABEL -e ENV_LABEL -e PKG_NAME \
-            "$IMAGE" sh /work/tests/package/in-container.sh
+            "$IMAGE" sh /work/test/package/in-container.sh
 
       - name: Upload result
         if: always()
@@ -243,7 +243,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/vm-cache
-          key: ubuntu-noble-cloudimg-${{ hashFiles('tests/package/qemu-pkexec.sh') }}
+          key: ubuntu-noble-cloudimg-${{ hashFiles('test/package/qemu-pkexec.sh') }}
 
       - name: Fetch Ubuntu cloud image
         if: env.SOURCE == 'release'
@@ -269,7 +269,7 @@ jobs:
           set -euxo pipefail
           mkdir -p vm/seed
           cp vm/dl/rufus-linux_0.3.0-5_amd64.deb vm/seed/
-          cp tests/package/qemu-guest-script.sh vm/seed/rufus-test.sh
+          cp test/package/qemu-guest-script.sh vm/seed/rufus-test.sh
           cat > vm/seed/user-data <<'EOF'
           #cloud-config
           hostname: rufus-pkgtest
@@ -408,13 +408,13 @@ jobs:
           tar -C canary/badpkg -czf canary/bad.tar.gz rufus-linux-v0.3.0-x86_64
           mkdir -p canary/results
           set +e
-          # workspace root is mounted at /work so tests/package/ is reachable
+          # workspace root is mounted at /work so test/package/ is reachable
           docker run --rm --privileged -v "$PWD:/work" -w /work \
             -e PKG_PATH=/work/canary/bad.tar.gz -e PKG_KIND=tar.gz -e PKG_MGR=apt \
             -e EXPECT_STATIC=0 -e GUI_SMOKE=0 -e WRITE_TEST=0 -e EXPECT_VER=0.3.0 \
             -e RESULT_JSON=/work/canary/results/bad.json -e DISTRO_ID=canary \
             -e ARCH_LABEL=x86_64 -e ENV_LABEL=canary -e PKG_NAME=bad.tar.gz \
-            debian:12 bash /work/tests/package/in-container.sh
+            debian:12 bash /work/test/package/in-container.sh
           RC=$?
           set -e
           if [ $RC -eq 0 ]; then
@@ -481,21 +481,21 @@ jobs:
 
       - name: Merge reports
         run: |
-          python3 tests/package/merge-report.py \
+          python3 test/package/merge-report.py \
             --results pkgresults \
-            --out tests/package/reports \
+            --out test/package/reports \
             --docs docs/PACKAGE-TEST-RESULTS.md \
             --tag "$TAG" --source "$SOURCE" --subset "$SUBSET"
 
       - name: Job summary
-        run: cat tests/package/reports/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat test/package/reports/report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload merged report
         uses: actions/upload-artifact@v4
         with:
           name: package-test-report
           path: |
-            tests/package/reports/
+            test/package/reports/
             docs/PACKAGE-TEST-RESULTS.md
 
       - name: Fail if any required package failed
@@ -503,7 +503,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, sys
           fails, exps = [], []
-          for rj in pathlib.Path("tests/package/reports").rglob("report.json"):
+          for rj in pathlib.Path("test/package/reports").rglob("report.json"):
               rep = json.loads(rj.read_text())
               for r in rep.get("results", []):
                   if r.get("status") == "fail":

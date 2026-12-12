@@ -71,9 +71,11 @@ enum Task {
 }
 
 fn repo_root() -> PathBuf {
-    // xtask lives in <repo>/xtask; manifest dir is the crate root
+    // xtask lives in <repo>/test/xtask; manifest dir is the crate root,
+    // so the repository root is two levels up
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
+        .and_then(|p| p.parent())
         .unwrap()
         .to_path_buf()
 }
@@ -126,7 +128,7 @@ fn main() -> Result<()> {
             let text = std::fs::read_to_string(&report)?;
             let rep: report::Report = serde_json::from_str(&text)?;
             let root = repo_root();
-            docs::generate(&rep, &root.join("tests/e2e/hardware-reports"), &out)?;
+            docs::generate(&rep, &root.join("test/hardware-reports"), &out)?;
             println!("wrote {}", out.display());
             Ok(())
         }
@@ -146,7 +148,7 @@ struct E2eOpts {
 
 fn cmd_e2e(o: E2eOpts) -> Result<()> {
     let root = repo_root();
-    let cache = root.join("tests/e2e/cache");
+    let cache = root.join("test/e2e/cache");
     let isos = cache.join("isos");
     std::fs::create_dir_all(&isos)?;
 
@@ -187,8 +189,8 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
     }
 
     // manifest
-    let manifest = iso::load_manifest(&root.join("tests/e2e/manifest.json"))
-        .context("tests/e2e/manifest.json missing or invalid")?;
+    let manifest = iso::load_manifest(&root.join("test/e2e/manifest.json"))
+        .context("test/e2e/manifest.json missing or invalid")?;
 
     // environment
     let accel = qemu::detect_accel();
@@ -207,7 +209,7 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
 
     let kernel = guest::host_kernel()?;
 
-    let guard = safety::SafetyGuard::new(vec![cache.clone(), root.join("tests/e2e/reports")]);
+    let guard = safety::SafetyGuard::new(vec![cache.clone(), root.join("test/e2e/reports")]);
 
     let write_timeout = if accel == qemu::Accel::Kvm {
         Duration::from_secs(600)
@@ -223,7 +225,7 @@ fn cmd_e2e(o: E2eOpts) -> Result<()> {
     let ctx = runner::Ctx {
         repo: root.clone(),
         cache: cache.clone(),
-        golden_dir: root.join("tests/e2e/golden"),
+        golden_dir: root.join("test/e2e/golden"),
         rufus_bin,
         initramfs,
         kernel,

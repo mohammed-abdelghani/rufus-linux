@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# rufus-linux test dispatcher.
+#
+# Single entry point for every test suite in this repository. Each
+# subcommand targets exactly ONE goal. Nothing here runs automatically —
+# invoke a command explicitly. In CI the same commands are used by the
+# GitHub Actions workflows; locally they are run on demand only.
+#
+# Usage:
+#   test/run unit [FILTER]     unit tests of the main crate (src/)
+#   test/run unit-xtask        unit tests of the xtask crate
+#   test/run e2e [ARGS...]     end-to-end QEMU suite (forwards to `cargo xtask e2e`)
+#   test/run e2e-list [--mode full]
+#                              list e2e scenarios without running them
+#   test/run package           package-artifact tests — CI ONLY (see test/README.md)
+#   test/run --help            this help
+#
+# See test/README.md for the full documentation.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    unit)
+        # `cargo test --locked [FILTER]`: FILTER is an optional substring
+        # matched against test names (e.g. a module like `fat32` or a
+        # single test). Omit it to run ALL unit tests of the main crate.
+        cargo test --locked "$@"
+        ;;
+
+    unit-xtask)
+        cargo test --manifest-path test/xtask/Cargo.toml --locked "$@"
+        ;;
+
+    e2e)
+        # Forwards every argument to the e2e harness:
+        #   test/run e2e --mode full --filter ntfs
+        #   test/run e2e --list
+        # See `cargo xtask e2e --help` for all options.
+        cargo xtask e2e "$@"
+        ;;
+
+    e2e-list)
+        # Quick scenario list (quick matrix by default, --mode full for all).
+        cargo xtask e2e --list "$@"
+        ;;
+
+    package)
+        cat <<'EOF'
+Package-artifact tests cannot run locally: they need the release assets
+(.deb/.rpm/AppImage/...) and a matrix of clean distro containers that only
+exists inside GitHub Actions (.github/workflows/package-tests.yml).
+
+They ALWAYS run on GitHub Actions:
+  - release gate : workflow "Package tests" is called by release.yml before
+                   a release is published (full matrix, real artifacts).
+  - PR smoke     : workflow "CI" calls it with subset=smoke on pull requests.
+  - manual       : Actions -> "Package tests" -> Run workflow
+                   (choose tag + subset full|smoke).
+
+There is intentionally no local command for this suite.
+EOF
+        ;;
+
+    help|--help|-h)
+        sed -n '9,18p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+
+    *)
+        echo "unknown command: $cmd" >&2
+        echo "run 'test/run --help' for usage" >&2
+        exit 2
+        ;;
+esac

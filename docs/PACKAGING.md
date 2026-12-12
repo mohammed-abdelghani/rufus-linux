@@ -86,7 +86,7 @@ disagree, and CI runs it on every PR.
 package x distro x arch. Each job downloads the exact release asset
 (or, on PRs, the `dist-*` build artifact), verifies it against
 `SHA256SUMS.txt` when in release mode, and runs
-`tests/package/in-container.sh` inside a privileged container of the
+`test/package/in-container.sh` inside a privileged container of the
 target distro.
 
 In-container checks:
@@ -113,12 +113,12 @@ against a virtual USB disk — the only test that exercises the real
 privilege path. Canary jobs prove the harness fails on a corrupted
 package and on a checksum mismatch.
 
-Results are merged by `tests/package/merge-report.py` into
+Results are merged by `test/package/merge-report.py` into
 `report.json`/`report.md`/`junit.xml` and the generated
 `docs/PACKAGE-TEST-RESULTS.md`. Every row carries an environment label:
 **Container**, **Emulated (QEMU user-mode)** or **Emulated (QEMU
 system)**. None of these is real hardware; real-hardware evidence comes
-only from `tests/hardware-reports/*.json`.
+only from `test/hardware-reports/*.json`.
 
 ## Reproducing a single package test locally
 
@@ -131,7 +131,7 @@ docker run --rm --privileged -v "$PWD:/work" -w /work \
   -e RESULT_JSON=/work/result.json \
   -e DISTRO_ID=ubuntu -e ARCH_LABEL=amd64 -e ENV_LABEL=Container \
   -e PKG_NAME=rufus-linux_0.3.0-5_amd64.deb \
-  ubuntu:24.04 bash /work/tests/package/in-container.sh
+  ubuntu:24.04 bash /work/test/package/in-container.sh
 ```
 
 The full matrix definitions live in `package-tests.yml`; adjust the

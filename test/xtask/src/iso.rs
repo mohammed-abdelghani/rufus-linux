@@ -1,6 +1,6 @@
 //! ISO/image manifest and verified downloads.
 //!
-//! ISOs are fetched once into `tests/e2e/cache/` and verified against a
+//! ISOs are fetched once into `test/e2e/cache/` and verified against a
 //! pinned SHA-256 before use. Tests never depend on live distro servers:
 //! the unit tests exercise the fetch path against a local mock HTTP server.
 

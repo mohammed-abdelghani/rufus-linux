@@ -551,7 +551,7 @@ pub fn run_scenario(ctx: &Ctx, sc: &Scenario) -> ScenarioResult {
         let have = match fix.as_str() {
             "windows-synthetic-iso" => ctx
                 .repo
-                .join("tests/e2e/fixtures/windows-synthetic.iso")
+                .join("test/e2e/fixtures/windows-synthetic.iso")
                 .exists(),
             "qemu-mmc-emulation" => false, // no QEMU x86 MMC/SD model -> mmcblk0
             _ => false,

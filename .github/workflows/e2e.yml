@@ -52,7 +52,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  REPORT_DIR: tests/e2e/reports
+  REPORT_DIR: test/e2e/reports
 
 jobs:
   e2e:
@@ -107,10 +107,10 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            tests/e2e/cache/isos
-            tests/e2e/cache/initramfs-*
-            tests/e2e/cache/*.stamp
-          key: e2e-media-${{ hashFiles('tests/e2e/manifest.json') }}-${{ runner.os }}
+            test/e2e/cache/isos
+            test/e2e/cache/initramfs-*
+            test/e2e/cache/*.stamp
+          key: e2e-media-${{ hashFiles('test/e2e/manifest.json') }}-${{ runner.os }}
           restore-keys: e2e-media-
 
       - name: Detect acceleration
@@ -160,9 +160,9 @@ jobs:
           FILTER_ARGS=(--mode "$MODE")
           # dispatch filter overrides the shard filter
           if [ -n "$FILTER" ]; then
-            cargo xtask e2e --mode "$MODE" --filter "$FILTER" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
+            ./test/run e2e --mode "$MODE" --filter "$FILTER" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
           else
-            cargo xtask e2e --mode "$MODE" --filter "${{ matrix.filter }}" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
+            ./test/run e2e --mode "$MODE" --filter "${{ matrix.filter }}" --report-dir "$REPORT_DIR/${{ matrix.shard }}"
           fi
 
       - name: Upload shard report
@@ -181,10 +181,10 @@ jobs:
         with:
           name: e2e-guestlogs-${{ matrix.shard }}
           path: |
-            tests/e2e/cache/run/*/serial.log
-            tests/e2e/cache/run/*/boot-serial.log
-            tests/e2e/cache/run/*/qemu-stderr.log
-            tests/e2e/cache/run/*/qemu-boot-stderr.log
+            test/e2e/cache/run/*/serial.log
+            test/e2e/cache/run/*/boot-serial.log
+            test/e2e/cache/run/*/qemu-stderr.log
+            test/e2e/cache/run/*/qemu-boot-stderr.log
           if-no-files-found: warn
 
   e2e-summary:
@@ -226,7 +226,7 @@ jobs:
                   for k in ("total","passed","failed","skipped"):
                       merged["totals"][k] += rep["totals"].get(k,0)
                   merged["results"].extend(rep.get("results",[]))
-          out = pathlib.Path("tests/e2e/reports/merged")
+          out = pathlib.Path("test/e2e/reports/merged")
           out.mkdir(parents=True, exist_ok=True)
           (out/"report.json").write_text(json.dumps(merged, indent=2))
           print(f"merged: {merged['totals']}")
@@ -234,7 +234,7 @@ jobs:
 
       - name: Regenerate docs/TEST-RESULTS.md
         run: |
-          cargo xtask docs --report tests/e2e/reports/merged/report.json --out docs/TEST-RESULTS.md
+          cargo xtask docs --report test/e2e/reports/merged/report.json --out docs/TEST-RESULTS.md
           git diff --stat docs/TEST-RESULTS.md || true
 
       # Never rewrite main silently: publish the regenerated file on a
@@ -257,9 +257,9 @@ jobs:
           if [ "${{ github.event_name }}" = "release" ]; then
             python3 - <<'PY'
           import json, re, pathlib
-          rep = json.loads(pathlib.Path("tests/e2e/reports/merged/report.json").read_text())
+          rep = json.loads(pathlib.Path("test/e2e/reports/merged/report.json").read_text())
           t = rep["totals"]
-          n_hw = len(list(pathlib.Path("tests/hardware-reports").glob("*.json")))
+          n_hw = len(list(pathlib.Path("test/hardware-reports").glob("*.json")))
           line = (f"- Test summary (emulated, QEMU): {t['passed']} passed, "
                   f"{t['failed']} failed, {t['skipped']} skipped; "
                   f"{n_hw} real-hardware report(s) on file.\n")
@@ -300,7 +300,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-report-merged
-          path: tests/e2e/reports/merged/
+          path: test/e2e/reports/merged/
 
       - name: Post report comment on PR
         if: github.event_name == 'pull_request' && always()
@@ -308,7 +308,7 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const dir = 'tests/e2e/reports/merged';
+            const dir = 'test/e2e/reports/merged';
             let body = '## rufus-linux e2e report\n\n';
             try {
               body += fs.readFileSync(dir + '/report.md', 'utf8');
@@ -332,7 +332,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, sys
           total_fail = 0
-          for rj in pathlib.Path("tests/e2e/reports/merged").rglob("report.json"):
+          for rj in pathlib.Path("test/e2e/reports/merged").rglob("report.json"):
               rep = json.loads(rj.read_text())
               total_fail += rep.get("totals",{}).get("failed",0)
           print(f"total failed scenarios: {total_fail}")
