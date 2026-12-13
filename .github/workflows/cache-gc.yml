@@ -21,13 +21,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUDGET_BYTES: "8589934592"   # 8 GiB — leaves headroom under the 10 GiB repo limit
+          MAX_AGE_DAYS: "7"            # caches unused for a week are dead weight — rust-cache keys embed the workspace hash, so superseded keys can never hit again
         run: |
           set -euxo pipefail
           python3 - <<'PY'
           import json, os, subprocess, sys
+          from datetime import datetime, timezone, timedelta
 
           repo = os.environ["GITHUB_REPOSITORY"]
           budget = int(os.environ["BUDGET_BYTES"])
+          max_age = timedelta(days=int(os.environ["MAX_AGE_DAYS"]))
+          cutoff = datetime.now(timezone.utc) - max_age
 
           caches, page = [], 1
           while True:
@@ -42,12 +46,28 @@ jobs:
 
           total = sum(c["size_in_bytes"] for c in caches)
           print(f"{len(caches)} caches, {total / 2**30:.2f} GiB total (budget {budget / 2**30:.0f} GiB)")
+
+          def last_used(c):
+              return datetime.fromisoformat(c["last_accessed_at"].replace("Z", "+00:00"))
+
+          # pass 1: age-based — anything not touched within MAX_AGE_DAYS goes
+          # regardless of budget (superseded rust-cache keys can never hit)
+          stale = [c for c in caches if last_used(c) < cutoff]
+          for c in stale:
+              subprocess.check_call(
+                  ["gh", "api", "-X", "DELETE",
+                   f"repos/{repo}/actions/caches/{c['id']}"])
+              total -= c["size_in_bytes"]
+              caches.remove(c)
+              print(f"deleted stale {c['key']} ({c['size_in_bytes'] / 2**20:.0f} MiB, last used {c['last_accessed_at']})")
+          print(f"removed {len(stale)} stale caches; {total / 2**30:.2f} GiB remain")
+
           if total <= budget:
-              print("under budget — nothing to do")
+              print("under budget — nothing more to do")
               sys.exit(0)
 
-          # least-recently-used first
-          caches.sort(key=lambda c: c["last_accessed_at"])
+          # pass 2: least-recently-used first until under budget
+          caches.sort(key=last_used)
           deleted = 0
           for c in caches:
               if total <= budget:
