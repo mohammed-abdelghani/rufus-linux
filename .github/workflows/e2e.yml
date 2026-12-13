@@ -7,8 +7,6 @@ name: E2E
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
