@@ -181,7 +181,8 @@ install_pkg() { # path
                      *)      rpm -U "$1" >>"$WORK/install.log" 2>&1 ;;
                  esac ;;
         apk)     apk add --allow-untrusted "$1" >>"$WORK/install.log" 2>&1 ;;
-        pkg.tar.zst) pacman -U --noconfirm --needed "$1" >>"$WORK/install.log" 2>&1 ;;
+        pkg.tar.zst) pacman -Sy --noconfirm >/dev/null 2>&1
+                     pacman -U --noconfirm --needed "$1" >>"$WORK/install.log" 2>&1 ;;
         tar.gz|musl-tar)
                  mkdir -p /opt/rufus-linux
                  tar -xzf "$1" -C /opt/rufus-linux --strip-components=1 ;;
@@ -483,16 +484,30 @@ esac
 [ "$LEFTOVER" = "0" ] && pass "uninstall" "no stray files" \
     || fail "uninstall" "files left after removal:${LEFTOVER_PATHS:- (unknown)}"
 # ---- report ---------------------------------------------------------------------
-# pure-awk JSON writer (details are already quote/tab/newline-free)
-STATUS="$(awk -F'\t' '$2=="fail"{f=1} END{print (f?"fail":"pass")}' "$CHECKS_FILE")"
-NPASS="$(awk -F'\t' '$2=="pass"{n++} END{print n+0}' "$CHECKS_FILE")"
-NFAIL="$(awk -F'\t' '$2=="fail"{n++} END{print n+0}' "$CHECKS_FILE")"
+# pure-POSIX-sh JSON writer: minimal container images (e.g. opensuse
+# tumbleweed) ship without awk, and the report must be written even when
+# optional tools are missing. Details are already quote/tab/newline-free.
+TAB="$(printf '\t')"
+STATUS=pass; NPASS=0; NFAIL=0
+while IFS="$TAB" read -r c_n c_s c_d; do
+    [ -z "$c_n" ] && continue
+    case "$c_s" in
+        pass) NPASS=$((NPASS+1)) ;;
+        fail) NFAIL=$((NFAIL+1)); STATUS=fail ;;
+    esac
+done < "$CHECKS_FILE"
 mkdir -p "$(dirname "$RESULT_JSON")" 2>/dev/null || true
 {
     printf '{"package":"%s","format":"%s","distro":"%s","arch":"%s","environment":"%s","experimental":%s,"status":"%s","passed":%s,"failed":%s,"checks":[\n' \
         "$PKG_NAME" "$PKG_KIND" "$DISTRO_ID" "$ARCH_LABEL" "$ENV_LABEL" \
         "$([ "$EXPERIMENTAL" = "1" ] && echo true || echo false)" "$STATUS" "$NPASS" "$NFAIL"
-    awk -F'\t' '{printf "%s{\"name\":\"%s\",\"status\":\"%s\",\"detail\":\"%s\"}", (NR>1?",":""), $1, $2, $3}' "$CHECKS_FILE"
+    FIRST=1
+    while IFS="$TAB" read -r c_n c_s c_d; do
+        [ -z "$c_n" ] && continue
+        [ "$FIRST" = "1" ] || printf ','
+        FIRST=0
+        printf '{"name":"%s","status":"%s","detail":"%s"}' "$c_n" "$c_s" "$c_d"
+    done < "$CHECKS_FILE"
     printf '\n]}\n'
 } > "$RESULT_JSON" 2>/dev/null || true
 

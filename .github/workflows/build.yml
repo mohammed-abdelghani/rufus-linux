@@ -455,6 +455,7 @@ jobs:
           pkgrel=1
           pkgdesc="Rufus-compatible bootable USB creator for Linux"
           arch=('x86_64')
+          options=('!debug')
           url="${HOMEPAGE}"
           license=('GPL-3.0-only')
           # NOTE: no 'libx11-xcb' — Arch ships libX11-xcb.so.1 inside libx11

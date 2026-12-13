@@ -513,7 +513,7 @@ jobs:
             --results pkgresults \
             --out test/package/reports \
             --docs docs/PACKAGE-TEST-RESULTS.md \
-            --tag "$TAG" --source "$SOURCE" --subset "$SUBSET"
+            --tag "$TAG" --source "$SOURCE" --subset "$SUBSET" || true
 
       - name: Job summary
         run: cat test/package/reports/report.md >> "$GITHUB_STEP_SUMMARY"

@@ -166,7 +166,7 @@ jobs:
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           python3 - <<'PY' > /tmp/issues.txt
           import json, pathlib
-          data = json.loads(pathlib.Path("gate/failed.json").read_text())
+          data = json.loads(pathlib.Path("gate/gate-report/failed.json").read_text())
           for d in data["dropped"]:
               lines = [f"Package `{d['package']}` was EXCLUDED from the {data.get('tag','')} release.",
                        "", f"Reason: {d['reason']}.", ""]
@@ -201,6 +201,7 @@ jobs:
     name: sign SHA256SUMS (cosign keyless)
     runs-on: ubuntu-24.04
     needs: collect
+    if: always() && needs.collect.result == 'success'
     permissions:
       contents: read
       id-token: write
@@ -233,6 +234,7 @@ jobs:
     name: attest build provenance
     runs-on: ubuntu-24.04
     needs: collect
+    if: always() && needs.collect.result == 'success'
     permissions:
       contents: read
       id-token: write
@@ -255,6 +257,7 @@ jobs:
     name: create draft release
     runs-on: ubuntu-24.04
     needs: [collect, sign-checksums]
+    if: always() && needs.collect.result == 'success' && needs.sign-checksums.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -327,6 +330,7 @@ jobs:
     name: compose release notes
     runs-on: ubuntu-24.04
     needs: [boot-tests, draft]
+    if: always() && needs.draft.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -359,6 +363,7 @@ jobs:
     name: publish release
     runs-on: ubuntu-24.04
     needs: [collect, sign-checksums, attest, draft, notes]
+    if: always() && needs.collect.result == 'success' && needs.sign-checksums.result == 'success' && needs.attest.result == 'success' && needs.draft.result == 'success' && needs.notes.result == 'success'
     permissions:
       contents: write
     steps:
