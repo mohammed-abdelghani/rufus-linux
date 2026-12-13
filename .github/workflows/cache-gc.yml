@@ -21,7 +21,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUDGET_BYTES: "8589934592"   # 8 GiB — leaves headroom under the 10 GiB repo limit
-          MAX_AGE_DAYS: "7"            # caches unused for a week are dead weight — rust-cache keys embed the workspace hash, so superseded keys can never hit again
+          MAX_AGE_DAYS: "3"            # caches unused for 3 days are dead weight — rust-cache keys embed the workspace hash, so superseded keys can never hit again
         run: |
           set -euxo pipefail
           python3 - <<'PY'
