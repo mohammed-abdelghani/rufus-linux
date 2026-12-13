@@ -119,6 +119,20 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # per-slug cache: ~/.cargo registry + this target's target/ dir, so
+      # rebuilds reuse both downloaded crates and compiled artifacts
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: build-${{ matrix.slug }}
+
+      - name: Cache Zig toolchain
+        id: zig-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/zig-x86_64-linux-*
+          key: zig-0.17.1-x86_64
+
       - name: Install toolchain and libraries
         if: matrix.kind == 'gnu'
         run: |
@@ -188,12 +202,17 @@ jobs:
           # of whatever the runner's glibc happens to be. Musl targets get a
           # fully static binary (no libc dependency at all).
           ZIG_VERSION="0.17.1"
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
-          tar -xJf /tmp/zig.tar.xz -C "$HOME"
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+            echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+            tar -xJf /tmp/zig.tar.xz -C "$HOME"
+          fi
+          # PATH is per-job, not cached — always re-add the (possibly
+          # cache-restored) toolchain dir
           echo "$HOME/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
-          curl --proto '=https' --tlsv1.2 -LsSf \
-            https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
+          command -v cargo-zigbuild >/dev/null 2>&1 || \
+            curl --proto '=https' --tlsv1.2 -LsSf \
+              https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-installer.sh | sh
 
       - name: Build
         run: |

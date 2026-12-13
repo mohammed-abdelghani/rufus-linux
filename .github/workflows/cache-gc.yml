@@ -1,0 +1,62 @@
+name: Cache GC
+
+# Keeps the repo's Actions cache under BUDGET bytes by deleting the
+# least-recently-used caches first. GitHub evicts LRU automatically at
+# the 10 GB repo limit, but that can drop a hot cache at a bad moment;
+# pruning on a schedule keeps headroom and makes eviction deterministic.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"   # daily, off-peak
+  workflow_dispatch:
+
+permissions:
+  actions: write   # delete caches via the REST API
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete oldest caches beyond budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUDGET_BYTES: "8589934592"   # 8 GiB — leaves headroom under the 10 GiB repo limit
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          budget = int(os.environ["BUDGET_BYTES"])
+
+          caches, page = [], 1
+          while True:
+              out = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
+                  text=True)
+              d = json.loads(out)
+              caches += d["actions_caches"]
+              if len(caches) >= d["total_count"] or not d["actions_caches"]:
+                  break
+              page += 1
+
+          total = sum(c["size_in_bytes"] for c in caches)
+          print(f"{len(caches)} caches, {total / 2**30:.2f} GiB total (budget {budget / 2**30:.0f} GiB)")
+          if total <= budget:
+              print("under budget — nothing to do")
+              sys.exit(0)
+
+          # least-recently-used first
+          caches.sort(key=lambda c: c["last_accessed_at"])
+          deleted = 0
+          for c in caches:
+              if total <= budget:
+                  break
+              subprocess.check_call(
+                  ["gh", "api", "-X", "DELETE",
+                   f"repos/{repo}/actions/caches/{c['id']}"])
+              total -= c["size_in_bytes"]
+              deleted += 1
+              print(f"deleted {c['key']} ({c['size_in_bytes'] / 2**20:.0f} MiB, last used {c['last_accessed_at']})")
+          print(f"deleted {deleted} caches; remaining ~{total / 2**30:.2f} GiB")
+          PY
