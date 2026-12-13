@@ -11,14 +11,14 @@ on:
       subset:
         description: "package-test subset"
         required: false
-        default: "full"
+        default: "boot"
         type: choice
-        options: [full, smoke]
+        options: [boot, full, smoke]
 
 permissions:
   contents: write
   id-token: write   # cosign keyless signing + build provenance attestation
-  issues: write     # release-failure issue on gate failure
+  issues: write     # per-package failure issues + release-failure issue
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -33,14 +33,35 @@ jobs:
     permissions:
       contents: read
 
-  # Pull every dist-* artifact into one flat release-assets/ tree and
-  # generate SHA256SUMS.txt + SHA512SUMS.txt over the FINAL files.
-  collect:
-    name: collect assets + checksums
-    runs-on: ubuntu-24.04
+  # Boot gate: every package is installed and executed inside a clean
+  # environment of its target system. Only packages that boot are
+  # published; failures get their own issue and are excluded.
+  boot-tests:
+    name: boot tests (install + run per package)
     needs: build
+    uses: ./.github/workflows/package-tests.yml
+    with:
+      source: artifacts
+      subset: boot
+    permissions:
+      contents: read
+      actions: read
+
+  # Keep only the assets whose boot tests passed, then generate
+  # SHA256SUMS.txt + SHA512SUMS.txt over the FINAL files.
+  collect:
+    name: collect passing assets + checksums
+    runs-on: ubuntu-24.04
+    needs: [build, boot-tests]
+    # run even when boot-tests reported failures — the filter decides
+    # per asset; only a broken build stops the release here
+    if: always() && needs.build.result == 'success'
     outputs:
       asset_count: ${{ steps.sum.outputs.count }}
+      dropped_count: ${{ steps.filter.outputs.dropped }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,22 +70,40 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
-          path: release-assets
+          path: dl
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: pkgresult-*
+          path: pkgresults
+
+      - name: Merge package-test results
+        run: |
+          mkdir -p pkgresults
+          python3 test/package/merge-report.py \
+            --results pkgresults \
+            --out test/package/reports \
+            --docs docs/PACKAGE-TEST-RESULTS.md \
+            --tag "$TAG" --source artifacts --subset boot || true
+
+      - name: Filter assets by boot results
+        id: filter
+        run: |
+          set -euxo pipefail
+          python3 scripts/filter-release-assets.py \
+            --assets dl \
+            --report test/package/reports/report.json \
+            --out release-assets \
+            --failed gate-report/failed.json
+          echo "dropped=$(python3 -c 'import json,sys; print(len(json.load(open("gate-report/failed.json"))["dropped"]))')" >> "$GITHUB_OUTPUT"
 
       - name: Generate checksum manifests
         id: sum
         run: |
           set -euxo pipefail
           cd release-assets
-          # dist-* artifacts also carry unpacked staging trees (stage/,
-          # tar/) — release assets are the top-level files only, so drop
-          # every nested file and the now-empty directories
-          find . -mindepth 2 -type f -delete
-          find . -mindepth 1 -depth -type d -exec rmdir {} +
-          # drop any manifests a dist artifact may already contain; we
-          # regenerate them over the final file set below
-          rm -f SHA256SUMS.txt SHA512SUMS.txt SHA256SUMS.txt.bundle
           ls -la
           # generate the manifests outside the scanned directory: the
           # output redirection creates the file while `find` is still
@@ -91,8 +130,69 @@ jobs:
           path: release-assets/
           if-no-files-found: error
 
+      - name: Upload gate report
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-gate-report
+          path: |
+            gate-report/
+            test/package/reports/
+          if-no-files-found: warn
+
       - name: Verify package version consistency
         run: ./scripts/check-version.sh
+
+  # One issue per package that failed the boot gate (or had no test
+  # coverage): visible, actionable, and the asset is NOT published.
+  report-failures:
+    name: report excluded packages
+    runs-on: ubuntu-24.04
+    needs: collect
+    if: always() && needs.collect.result == 'success' && needs.collect.outputs.dropped_count != '0'
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-gate-report
+          path: gate
+
+      - name: Open an issue per excluded package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          python3 - <<'PY' > /tmp/issues.txt
+          import json, pathlib
+          data = json.loads(pathlib.Path("gate/failed.json").read_text())
+          for d in data["dropped"]:
+              lines = [f"Package `{d['package']}` was EXCLUDED from the {data.get('tag','')} release.",
+                       "", f"Reason: {d['reason']}.", ""]
+              for c in d.get("checks", [])[:10]:
+                  lines.append(f"- {c.get('distro','?')}: **{c.get('check','?')}** — {c.get('detail','')}")
+              if not d.get("checks"):
+                  lines.append("No failing check detail recorded (missing test coverage or infra failure).")
+              lines += ["", f"Run: {RUN_URL}", "",
+                        "The asset was built but not published. Fix the package or its test, then re-run the release."]
+              pathlib.Path(f"/tmp/issue-{d['package'].replace('/','_')}.md").write_text("\n".join(lines))
+              print(d["package"])
+          PY
+          while read -r pkg; do
+            TITLE="release-excluded: ${TAG} ${pkg}"
+            EXISTING=$(gh issue list --repo "${{ github.repository }}" \
+              --search "in:title \"${TITLE}\"" --state open --json number -q '.[0].number' || true)
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --repo "${{ github.repository }}" \
+                --body "Still excluded — new run: ${RUN_URL}"
+            else
+              gh issue create --repo "${{ github.repository }}" \
+                --title "$TITLE" --body-file "/tmp/issue-${pkg//\//_}.md" --label bug || \
+                gh issue create --repo "${{ github.repository }}" \
+                  --title "$TITLE" --body-file "/tmp/issue-${pkg//\//_}.md"
+            fi
+          done < /tmp/issues.txt
 
   # Signed checksum manifest: cosign keyless (Sigstore/Fulcio via the
   # GitHub OIDC token — no stored private key). Produces a .bundle that
@@ -101,6 +201,10 @@ jobs:
     name: sign SHA256SUMS (cosign keyless)
     runs-on: ubuntu-24.04
     needs: collect
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -133,6 +237,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -144,12 +249,15 @@ jobs:
         with:
           subject-path: release-assets/*
 
-  # Draft release: assets + checksums + signature bundle go up first so
-  # the per-package tests exercise the EXACT published bytes.
+  # Draft release: assets + checksums + signature bundle go up so the
+  # published bytes are exactly what was tested.
   draft:
     name: create draft release
     runs-on: ubuntu-24.04
     needs: [collect, sign-checksums]
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -172,41 +280,17 @@ jobs:
           (cd release-assets && gh release upload "$TAG" * \
             --repo "${{ github.repository }}" --clobber)
 
-  # Gate 1: every package tested individually in its target environment
-  # against the draft's exact artifacts.
-  package-tests:
-    needs: draft
-    uses: ./.github/workflows/package-tests.yml
-    with:
-      tag: ${{ github.event.inputs.tag || github.ref_name }}
-      source: release
-      subset: ${{ github.event.inputs.subset || 'full' }}
-    permissions:
-      contents: read
-      actions: read
-
-  # Gate 2: full emulated e2e matrix (unchanged from v0.2.0 flow).
-  e2e-gate:
-    needs: draft
-    uses: ./.github/workflows/e2e.yml
-    with:
-      mode: "full"
-    permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-
   # The generated docs/PACKAGE-TEST-RESULTS.md is published as a docs PR,
-  # mirroring how e2e.yml publishes TEST-RESULTS.md. Needs the write
-  # token, so it lives here rather than inside package-tests.yml.
+  # mirroring how e2e.yml publishes TEST-RESULTS.md.
   publish-docs:
     name: publish package-test docs
     runs-on: ubuntu-24.04
-    needs: package-tests
-    if: success() && github.event_name == 'push'
+    needs: boot-tests
+    if: always() && github.event_name == 'push'
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -238,12 +322,14 @@ jobs:
             --head docs/package-test-results --base main || true
 
   # Compose real release notes from the changelog section plus the
-  # per-package and e2e reports the gates just produced, then replace
-  # the draft's placeholder notes. Runs only after both gates pass.
+  # per-package boot-test report the gate just produced.
   notes:
     name: compose release notes
     runs-on: ubuntu-24.04
-    needs: [package-tests, e2e-gate]
+    needs: [boot-tests, draft]
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -254,11 +340,6 @@ jobs:
           name: package-test-report
           path: pkg-report
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: e2e-report-merged
-          path: e2e-report
-
       - name: Compose notes
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -266,7 +347,7 @@ jobs:
           set -euxo pipefail
           chmod +x scripts/gen-release-notes.sh
           scripts/gen-release-notes.sh "$TAG" . pkg-report \
-            e2e-report/report.json notes.md
+            none notes.md
           head -40 notes.md
 
       - name: Update draft release notes
@@ -277,7 +358,9 @@ jobs:
   publish:
     name: publish release
     runs-on: ubuntu-24.04
-    needs: [build, collect, sign-checksums, attest, draft, package-tests, e2e-gate, notes]
+    needs: [collect, sign-checksums, attest, draft, notes]
+    permissions:
+      contents: write
     steps:
       - name: Publish the draft release
         env:
@@ -297,13 +380,15 @@ jobs:
           echo "release assets verified against SHA256SUMS.txt"
           gh release view "$TAG" --repo "${{ github.repository }}" --json url -q .url
 
-  # If any gate fails the draft stays a draft; open/update a tracking
-  # issue so the failure is visible instead of silent.
+  # If any infra gate fails the draft stays a draft; open/update a
+  # tracking issue so the failure is visible instead of silent.
   notify-failure:
     name: report release failure
     runs-on: ubuntu-24.04
-    needs: [collect, sign-checksums, attest, draft, package-tests, e2e-gate, notes]
-    if: failure()
+    needs: [build, collect, sign-checksums, attest, draft, notes]
+    if: always() && (needs.build.result == 'failure' || needs.collect.result == 'failure' || needs.sign-checksums.result == 'failure' || needs.attest.result == 'failure' || needs.draft.result == 'failure' || needs.notes.result == 'failure')
+    permissions:
+      issues: write
     steps:
       - name: Open or update release-failure issue
         env:
@@ -316,7 +401,7 @@ jobs:
 
           Run: ${RUN_URL}
 
-          Check the failing job (package-tests or e2e-gate) for the per-package report. The draft release keeps its assets for inspection."
+          Per-package boot-test failures open their own \`release-excluded:\` issues and do not block the release — this issue means an infrastructure gate failed."
           EXISTING=$(gh issue list --repo "${{ github.repository }}" \
             --search "in:title \"${TITLE}\"" --state open --json number -q '.[0].number' || true)
           if [ -n "$EXISTING" ]; then

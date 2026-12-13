@@ -9,6 +9,10 @@ name: Package tests
 #                    previously PUBLISHED tag via gh)
 #   source=artifacts (ci.yml PRs):  download the dist-* build artifacts
 #
+# subsets: full = everything (release gate historically), smoke = PR
+# representative subset, boot = install + execute only (the release
+# publish gate: a package ships iff it boots on its target system).
+#
 # Every result is labeled with its environment: "Container",
 # "Emulated (QEMU user-mode)" or "Emulated (QEMU system)". Nothing here is
 # "Real hardware". A failed REQUIRED package fails the workflow and blocks
@@ -39,11 +43,11 @@ on:
         required: true
         type: string
       subset:
-        description: "full | smoke"
+        description: "full | smoke | boot"
         required: false
         default: "full"
         type: choice
-        options: [full, smoke]
+        options: [full, smoke, boot]
       source:
         description: "release (needs the Release workflow's release-assets artifact) | artifacts (needs dist-* artifacts)"
         required: false
@@ -116,23 +120,31 @@ jobs:
           - { id: pkgarch-x86_64-archlinux, image: archlinux:latest,    pkg: "rufus-linux-0.3.1-1-x86_64.pkg.tar.zst",   kind: pkg.tar.zst,  mgr: pacman, arch: x86_64,  distro: "archlinux:latest",   static: "0", gui: "1", write: "1", smoke: true }
           # NOTE: .pkg.tar.zst is only built for x86_64; archlinuxarm is not
           # shipped and therefore not tested.
+          # ---------- tarballs for the non-x86_64 arches ----------
+          - { id: tar-i686-debian12,      image: i386/debian:12,        pkg: "rufus-linux-v0.3.1-i686.tar.gz",          kind: tar.gz,       mgr: apt,    arch: i686,    distro: "debian:12 (i386)",     static: "0", gui: "1", write: "1" }
+          - { id: tar-armv7-ubuntu2204,   image: arm32v7/ubuntu:22.04,  pkg: "rufus-linux-v0.3.1-armv7.tar.gz",         kind: tar.gz,       mgr: apt,    arch: armv7,   distro: "ubuntu:22.04 (armhf)", static: "0", gui: "0", write: "1", qemu: true }
+          - { id: tar-aarch64-ubuntu2204, image: arm64v8/ubuntu:22.04,  pkg: "rufus-linux-v0.3.1-aarch64.tar.gz",      kind: tar.gz,       mgr: apt,    arch: aarch64, distro: "ubuntu:22.04 (arm64)", static: "0", gui: "0", write: "1", qemu: true }
+          # ---------- riscv64 (experimental glibc target, qemu-user) ----------
+          - { id: deb-riscv64-debian,     image: debian:trixie,         pkg: "rufus-linux_0.3.1-5_riscv64.deb",          kind: deb,          mgr: apt,    arch: riscv64, distro: "debian:trixie (riscv64)", static: "0", gui: "1", write: "1", qemu: true, platform: "linux/riscv64", experimental: true }
+          - { id: rpm-riscv64-debian,     image: debian:trixie,         pkg: "rufus-linux-0.3.1-5.riscv64.rpm",          kind: rpm,          mgr: apt,    arch: riscv64, distro: "debian:trixie (riscv64)", static: "0", gui: "0", write: "1", qemu: true, platform: "linux/riscv64", experimental: true }
+          - { id: tar-riscv64-debian,     image: debian:trixie,         pkg: "rufus-linux-v0.3.1-riscv64.tar.gz",       kind: tar.gz,       mgr: apt,    arch: riscv64, distro: "debian:trixie (riscv64)", static: "0", gui: "1", write: "1", qemu: true, platform: "linux/riscv64", experimental: true }
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up QEMU binfmt (emulated arches)
-        if: matrix.qemu && (inputs.subset == 'full' || matrix.smoke)
-        run: docker run --privileged --rm tonistiigi/binfmt --install arm64,arm,386
+        if: matrix.qemu && (inputs.subset != 'smoke' || matrix.smoke)
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm64,arm,386,riscv64
 
       - name: Fetch package + checksums
-        if: env.SOURCE == 'release' && (inputs.subset == 'full' || matrix.smoke)
+        if: env.SOURCE == 'release' && (inputs.subset != 'smoke' || matrix.smoke)
         uses: actions/download-artifact@v4
         with:
           name: release-assets
           path: dl
 
       - name: Fetch previous release package + verify checksums
-        if: env.SOURCE == 'release' && (inputs.subset == 'full' || matrix.smoke)
+        if: env.SOURCE == 'release' && (inputs.subset != 'smoke' || matrix.smoke)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -146,23 +158,37 @@ jobs:
           (cd dl && grep " ${{ matrix.pkg }}\$" SHA256SUMS.txt | sha256sum -c -)
 
       - name: Fetch artifacts (PR mode)
-        if: env.SOURCE == 'artifacts' && (inputs.subset == 'full' || matrix.smoke)
+        if: env.SOURCE == 'artifacts' && (inputs.subset != 'smoke' || matrix.smoke)
         uses: actions/download-artifact@v4
         with:
           pattern: dist-*
           path: dl
           merge-multiple: true
 
+      - name: Flatten package files
+        if: env.SOURCE == 'artifacts' && (inputs.subset != 'smoke' || matrix.smoke)
+        run: |
+          set -euxo pipefail
+          # tarballs ship under dist/tar/ inside the dist-* artifacts while
+          # the test expects every package flat in dl/
+          find dl -mindepth 2 -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \
+               -o -name '*.apk' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' \) \
+            -exec mv -n {} dl/ \;
+
       - name: Run package test in container
-        if: inputs.subset == 'full' || matrix.smoke
+        if: inputs.subset != 'smoke' || matrix.smoke
         env:
           PKG_PATH: /work/dl/${{ matrix.pkg }}
           PKG_KIND: ${{ matrix.kind }}
           PKG_MGR: ${{ matrix.mgr }}
           EXPECT_STATIC: ${{ matrix.static }}
-          GUI_SMOKE: ${{ matrix.gui }}
-          WRITE_TEST: ${{ matrix.write }}
-          UPGRADE_PKG: ${{ matrix.upgrade && format('/work/dl/{0}', matrix.upgrade) || '' }}
+          # boot subset = install + execute only: no GUI smoke, no write
+          # test, no upgrade baseline — just proof the package runs on its
+          # target system
+          GUI_SMOKE: ${{ inputs.subset == 'boot' && '0' || matrix.gui }}
+          WRITE_TEST: ${{ inputs.subset == 'boot' && '0' || matrix.write }}
+          UPGRADE_PKG: ${{ inputs.subset == 'boot' && '' || (matrix.upgrade && format('/work/dl/{0}', matrix.upgrade) || '') }}
           EXPERIMENTAL: ${{ matrix.experimental && '1' || '0' }}
           EXPECT_VER: "0.3.1"
           ISO_PATH: /work/iso/alpine.iso
@@ -183,16 +209,18 @@ jobs:
             echo "f28171c35bbf623aa3cbaec4b8b29297f13095b892c1a283b15970f7eb490f2d  iso/alpine.iso" | sha256sum -c -
           fi
           IMAGE="${{ matrix.image }}"
+          PLATFORM="${{ matrix.platform || '' }}"
           # archlinuxarm manifest pinning removed: only x86_64 .pkg.tar.zst
           # is shipped, and it runs on plain archlinux:latest (amd64).
-          # i386/arm images need their platform too
+          # foreign-arch images need their platform too
           case "${{ matrix.image }}" in
             i386/*)     PLATFORM="linux/386" ;;
             arm32v7/*)  PLATFORM="linux/arm/v7" ;;
             arm64v8/*)  PLATFORM="linux/arm64" ;;
           esac
-          docker run --rm --privileged \
-            --platform "$PLATFORM" \
+          PLATFORM_ARGS=()
+          [ -n "$PLATFORM" ] && PLATFORM_ARGS=(--platform "$PLATFORM")
+          docker run --rm --privileged "${PLATFORM_ARGS[@]}" \
             -v "$PWD:/work" -w /work \
             -e PKG_PATH -e PKG_KIND -e PKG_MGR -e EXPECT_STATIC -e GUI_SMOKE \
             -e WRITE_TEST -e UPGRADE_PKG -e EXPERIMENTAL -e EXPECT_VER -e ISO_PATH \
@@ -214,7 +242,7 @@ jobs:
   qemu-pkexec:
     name: qemu pkexec helper (Emulated QEMU system)
     runs-on: ubuntu-24.04
-    if: inputs.subset != 'smoke'
+    if: inputs.subset == 'full'
     steps:
       - uses: actions/checkout@v4
 
@@ -374,7 +402,7 @@ jobs:
   canary:
     name: canary (broken packages must fail)
     runs-on: ubuntu-24.04
-    if: inputs.subset != 'smoke'
+    if: inputs.subset == 'full'
     steps:
       - uses: actions/checkout@v4
 

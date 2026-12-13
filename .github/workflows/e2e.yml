@@ -216,6 +216,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, sys
           root = pathlib.Path("reports-shards")
+          root.mkdir(parents=True, exist_ok=True)
           merged = {"generated_at": "", "mode": "", "env": {}, "totals": {"total":0,"passed":0,"failed":0,"skipped":0}, "results": []}
           env_seen = False
           for d in sorted(root.iterdir()):
