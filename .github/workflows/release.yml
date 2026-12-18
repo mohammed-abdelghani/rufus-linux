@@ -124,14 +124,14 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload release-assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: release-assets/
           if-no-files-found: error
 
       - name: Upload gate report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: boot-gate-report
           path: |
@@ -223,7 +223,7 @@ jobs:
           ls -la
 
       - name: Upload signed bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: signed-checksums
           path: release-assets/SHA256SUMS.txt.bundle
