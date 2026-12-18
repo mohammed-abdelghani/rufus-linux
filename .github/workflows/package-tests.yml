@@ -268,7 +268,7 @@ jobs:
 
       - name: Download cloud image (cached)
         if: env.SOURCE == 'release'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/vm-cache
           key: ubuntu-noble-cloudimg-${{ hashFiles('test/package/qemu-pkexec.sh') }}
