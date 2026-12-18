@@ -138,7 +138,7 @@ jobs:
 
       - name: Fetch package + checksums
         if: env.SOURCE == 'release' && (inputs.subset != 'smoke' || matrix.smoke)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-assets
           path: dl
@@ -159,7 +159,7 @@ jobs:
 
       - name: Fetch artifacts (PR mode)
         if: env.SOURCE == 'artifacts' && (inputs.subset != 'smoke' || matrix.smoke)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dl
@@ -255,7 +255,7 @@ jobs:
 
       - name: Fetch .deb + checksums
         if: env.SOURCE == 'release'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-assets
           path: vm/dl
@@ -408,7 +408,7 @@ jobs:
 
       - name: Fetch a valid package for corruption
         if: env.SOURCE == 'release'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-assets
           path: canary
@@ -502,7 +502,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Download all package results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: pkgresult-*
           path: pkgresults
