@@ -229,7 +229,7 @@ jobs:
 
       - name: Upload result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pkgresult-${{ matrix.id }}
           path: results/
@@ -387,7 +387,7 @@ jobs:
 
       - name: Upload VM artifacts
         if: always() && env.SOURCE == 'release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pkgresult-qemu-pkexec
           path: |
@@ -477,7 +477,7 @@ jobs:
 
       - name: Upload canary result
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pkgresult-canary
           path: results/
@@ -519,7 +519,7 @@ jobs:
         run: cat test/package/reports/report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload merged report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: package-test-report
           path: |

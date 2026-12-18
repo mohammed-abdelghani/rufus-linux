@@ -425,7 +425,7 @@ jobs:
           ls -la dist/tar/
 
       - name: Upload dist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.slug }}
           path: dist/
@@ -499,7 +499,7 @@ jobs:
           ls -la archpkg/*.pkg.tar.zst
 
       - name: Upload dist-archpkg artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-archpkg
           path: archpkg/*.pkg.tar.zst
@@ -565,7 +565,7 @@ jobs:
           ls -la apkbuild/*.apk
 
       - name: Upload dist-apk artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-apk
           path: apkbuild/*.apk
@@ -641,7 +641,7 @@ jobs:
           ls -la dist-appimage/
 
       - name: Upload dist-appimage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-appimage
           path: dist-appimage/
