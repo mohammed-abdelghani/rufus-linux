@@ -1,3 +1,4 @@
+mod authenticode;
 mod bcd;
 mod bootpatch;
 #[cfg(feature = "gui")]
@@ -8,6 +9,8 @@ mod disk;
 mod download;
 mod engine;
 mod error;
+mod exfat;
+mod ext4;
 mod fat32;
 mod gpt;
 #[cfg(feature = "gui")]
@@ -15,6 +18,10 @@ mod gui;
 mod iso9660;
 mod locale;
 mod mbr;
+mod ntfs;
+mod reghive;
+mod update;
+mod wim;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -97,7 +104,7 @@ enum Cmd {
         /// the normal path. Requires the same privileges as a device write.
         #[arg(long)]
         target_file: bool,
-        /// write mode: auto | disk-image | non-bootable | freedos
+        /// write mode: auto | disk-image | non-bootable | freedos | msdos | uefi-shell | reactos
         #[arg(long, default_value = "auto")]
         mode: String,
         /// image option for Windows ISOs: standard | wtg (Windows To Go)
@@ -106,11 +113,45 @@ enum Cmd {
         /// Windows To Go: 1-based index of the install.wim edition
         #[arg(long, default_value_t = 1)]
         wim_index: u32,
+        /// manual cluster size in bytes (power of two, e.g. 4096, 8192, 32768)
+        #[arg(long, value_name = "BYTES")]
+        cluster_size: Option<u32>,
     },
     /// Show ISO9660 info
     IsoInfo { iso: PathBuf },
     /// Inspect the partition table of an image or device (read-only)
     DiskInfo { path: String },
+    /// Overwrite an entire device with zeroes (Rufus Alt-Z zero-drive)
+    Zero {
+        /// device path, e.g. /dev/sdb (or a regular file)
+        device: String,
+        /// skip the y/N confirmation prompt
+        #[arg(short, long)]
+        yes: bool,
+        /// allow zeroing a device that hosts the root filesystem (DANGEROUS)
+        #[arg(long)]
+        force: bool,
+    },
+    /// Save a device to a raw image (.img) or fixed virtual disk (.vhd)
+    Save {
+        /// source device path, e.g. /dev/sdb (or a regular file)
+        device: String,
+        /// output image path (.img or .vhd)
+        output: PathBuf,
+        /// append a Microsoft fixed VHD footer (also implied by .vhd extension)
+        #[arg(long)]
+        vhd: bool,
+    },
+    /// Check GitHub Releases for a newer version of rufus-linux
+    CheckUpdate,
+    /// Inspect a PE/Windows executable's Authenticode signature and digest
+    VerifyPe {
+        /// path to .exe, .efi, or .dll file
+        path: PathBuf,
+        /// also run full certificate chain verification via osslsigncode
+        #[arg(long)]
+        chain: bool,
+    },
     /// Launch the GUI
     Gui {
         /// UI language as a Rufus locale code (e.g. "ar-SA", "fr-FR",
@@ -256,6 +297,96 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Zero { device, yes, force }) => {
+            let dev = resolve_device(&device);
+            println!(
+                "About to ZERO {} ({})\nALL DATA ON {} WILL BE DESTROYED.",
+                dev.path,
+                dev.size_human(),
+                dev.path
+            );
+            if !yes {
+                print!("Continue? [y/N] ");
+                use std::io::Write as _;
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                let answer = answer.trim().to_ascii_lowercase();
+                if answer != "y" && answer != "yes" {
+                    anyhow::bail!("aborted by user");
+                }
+            }
+            let opts = engine::Options {
+                allow_system_disk: force,
+                ..Default::default()
+            };
+            let eng = engine::Engine::new(opts);
+            let mut last = String::new();
+            eng.zero_drive(&dev, &mut |p: engine::Progress| {
+                let msg = format!("[{}] {} {}/{}", p.phase, p.message, p.done, p.total);
+                if msg != last {
+                    println!("{}", msg.trim_end());
+                    last = msg;
+                }
+            })?;
+            println!("Done.");
+            Ok(())
+        }
+        Some(Cmd::Save {
+            device,
+            output,
+            vhd,
+        }) => {
+            let dev = resolve_device(&device);
+            let eng = engine::Engine::new(engine::Options::default());
+            let mut last = String::new();
+            eng.save_drive_to_image(&dev, &output, vhd, &mut |p: engine::Progress| {
+                let msg = format!("[{}] {} {}/{}", p.phase, p.message, p.done, p.total);
+                if msg != last {
+                    println!("{}", msg.trim_end());
+                    last = msg;
+                }
+            })?;
+            println!("Saved to {}", output.display());
+            Ok(())
+        }
+        Some(Cmd::CheckUpdate) => {
+            let info = update::check_for_update(env!("CARGO_PKG_VERSION"))?;
+            if info.update_available {
+                println!(
+                    "Update available: {} -> {}\n{}",
+                    info.current, info.latest, info.url
+                );
+            } else {
+                println!(
+                    "Up to date (current: {}, latest: {})",
+                    info.current, info.latest
+                );
+            }
+            Ok(())
+        }
+        Some(Cmd::VerifyPe { path, chain }) => {
+            let bytes = std::fs::read(&path)?;
+            let info = authenticode::parse_pe_authenticode(&bytes)?;
+            println!("Kind               : {:?}", info.kind);
+            println!("Machine            : 0x{:04x}", info.machine);
+            println!("PE CheckSum        : 0x{:08x}", info.checksum);
+            println!("Authenticode SHA256: {}", info.authenticode_sha256);
+            match &info.certificate {
+                Some(cert) => {
+                    println!(
+                        "Signature          : present (type=0x{:04x}, rev=0x{:04x}, {} bytes)",
+                        cert.cert_type, cert.revision, cert.payload_len
+                    );
+                }
+                None => println!("Signature          : unsigned"),
+            }
+            if chain {
+                let verdict = authenticode::verify_with_osslsigncode(&path)?;
+                println!("Chain verify       : {verdict}");
+            }
+            Ok(())
+        }
         Some(Cmd::DiskInfo { path }) => {
             let mut f = std::fs::File::open(&path)?;
             let sector_size = disk::Disk::sector_size_of(&path);
@@ -385,6 +516,7 @@ fn main() -> Result<()> {
             fs,
             image_option,
             wim_index,
+            cluster_size,
         }) => {
             // --target-file: the "device" is a regular file the caller
             // created; attach it to a loop device for the duration of the
@@ -403,6 +535,9 @@ fn main() -> Result<()> {
             let write_mode = match mode.as_str() {
                 "non-bootable" => engine::WriteMode::NonBootable,
                 "freedos" => engine::WriteMode::FreeDos,
+                "msdos" => engine::WriteMode::MsDos,
+                "uefi-shell" => engine::WriteMode::UefiShell,
+                "reactos" => engine::WriteMode::ReactOs,
                 "disk-image" => engine::WriteMode::DiskImage,
                 _ => engine::WriteMode::DiskImage, // auto
             };
@@ -487,8 +622,11 @@ fn main() -> Result<()> {
                 }
             }
             let mut fs = fs;
-            if write_mode == engine::WriteMode::FreeDos {
-                fs = "fat32".into(); // DOS requires FAT
+            if matches!(
+                write_mode,
+                engine::WriteMode::FreeDos | engine::WriteMode::MsDos | engine::WriteMode::UefiShell
+            ) {
+                fs = "fat32".into(); // DOS/UEFI boot requires FAT32
             }
             let opts = engine::Options {
                 fs: match fs.as_str() {
@@ -516,6 +654,7 @@ fn main() -> Result<()> {
                 disk_id,
                 autorun: !no_autorun,
                 preserve_timestamps: false,
+                cluster_size_bytes: cluster_size,
             };
             let eng = engine::Engine::new(opts);
             let image = image.unwrap_or_default();

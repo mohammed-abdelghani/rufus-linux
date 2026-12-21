@@ -19,37 +19,26 @@ TODO for the maintainer — no license has been guessed.
 | `freedos/br_fat32fd_0x3f0.bin` | FreeDOS FAT32 boot record fragment (offset 0x3F0) | ms-sys DOS/FreeDOS boot record (per `src/engine.rs` comment) | GPL |
 | `freedos/KERNEL.SYS` | FreeDOS kernel | FreeDOS project | GPL-3.0 |
 | `freedos/COMMAND.COM` | FreeDOS command interpreter | FreeDOS project | GPL-3.0 |
-| `ldlinux_v4.bss` | SYSLINUX 4.07 VBR template | Syslinux project | GPL-3.0-compatible |
-| `ldlinux_v4.sys` | SYSLINUX 4.07 loader core | Syslinux project | GPL-3.0-compatible |
-| `ldlinux_v6.bss` | SYSLINUX 6.04 VBR template | Syslinux project | GPL-3.0-compatible |
-| `ldlinux_v6.sys` | SYSLINUX 6.04 loader core | Syslinux project | GPL-3.0-compatible |
-| `mboot.c32` | SYSLINUX COM32 module | Syslinux project | GPL-3.0-compatible |
+| `ldlinux_v4.bss` | SYSLINUX 4.07 VBR template | Syslinux project | GPL-2.0-or-later (compatible with GPL-3.0-only) |
+| `ldlinux_v4.sys` | SYSLINUX 4.07 loader core | Syslinux project | GPL-2.0-or-later (compatible with GPL-3.0-only) |
+| `ldlinux_v6.bss` | SYSLINUX 6.04 VBR template | Syslinux project | GPL-2.0-or-later (compatible with GPL-3.0-only) |
+| `ldlinux_v6.sys` | SYSLINUX 6.04 loader core | Syslinux project | GPL-2.0-or-later (compatible with GPL-3.0-only) |
 | `boot.img` | GRUB2 boot image | GRUB2 project | GPL-3.0 |
 | `core.img` | GRUB2 core image | GRUB2 project | GPL-3.0 |
-| `uefi-ntfs.img` | UEFI:NTFS FAT12 boot image (1 MiB), written to a trailing partition for NTFS/exFAT targets | Rufus project (per README Acknowledgements) | GPL-3.0 |
+| `uefi-ntfs.img` | UEFI:NTFS FAT12 boot image (1 MiB, label `RUFUS_BOOT`), written to a trailing partition for NTFS/exFAT targets (`sha256: 72683fa1250eeea772d3399277b434d4e55ba8dd0dc926e52d817e701fc2eb9e`) | `pbatard/uefi-ntfs` (bundled via Rufus) | GPL-2.0-or-later (compatible with GPL-3.0-only) |
 
 ## Application assets
 
 | File | What it is | Source | License |
 |---|---|---|---|
-| `autorun.ico` | Windows icon written next to `autorun.inf` by "Create extended label and icon files" — the Rufus application icon (`ExtractAppIcon` parity, per `src/engine.rs` comment) | Rufus project | GPL-3.0 |
+| `autorun.ico` | Windows icon (5 images, 64x64/48x48 32-bit, `sha256: 15337501f2b2be6b84ecf5571d6419b9a2e54a6c1fcaebf77cbf5becd2ed86e2`) written next to `autorun.inf` by "Create extended label and icon files" (`ExtractAppIcon` parity) | Rufus project (imported in initial commit `165d8de`) | GPL-3.0 |
 | `screenshot-main.png` | Screenshot of the rufus-linux main window, used in the README | This project | Project asset — not separately licensed |
 
-## Notes and open items
+## Notes
 
-- Syslinux is upstream-licensed GPL-2.0; the table above records
-  "GPL-3.0-compatible", which is only true if the upstream grant includes
-  "or any later version". TODO(owner): verify the exact Syslinux license
-  grant and whether GPL-2.0-only material can ship inside this
-  GPL-3.0-only project.
-- `mboot.c32` is listed in the README Acknowledgements under Syslinux but is
-  **not referenced by the current source code** — it may be bundled for future
-  use or kept for parity. TODO(owner): confirm whether it is still needed.
-- `uefi-ntfs.img` is documented in this repo as coming from the Rufus project;
-  its ultimate upstream (the UEFI:NTFS project) is not documented here.
-  TODO(owner): record the exact upstream source and license.
-- `autorun.ico` is documented as the Rufus application icon extracted for
-  parity; the exact extraction method/version is not recorded.
-  TODO(owner): confirm provenance details.
+- Syslinux upstream source headers and `COPYING` specify GPL version 2 "or any later version" (`GPL-2.0-or-later`), which is compatible with redistribution under this project's `GPL-3.0-only` license.
+- `mboot.c32` was previously present in `assets/` but unreferenced anywhere in the source tree, tests, or scripts, and has been removed.
+- `uefi-ntfs.img` originates from the upstream `pbatard/uefi-ntfs` project (`GPL-2.0-or-later`), compatible with `GPL-3.0-only`.
+- `autorun.ico` has been present since the initial commit (`165d8de`) for Rufus `ExtractAppIcon` parity; its SHA-256 and embedded icon metadata are recorded above. The exact upstream Rufus release tag it was extracted from is not recorded in git history.
 - `packaging/` contains only project-authored files (desktop entry, AppStream
   metainfo, icon) under the project license — no third-party assets.

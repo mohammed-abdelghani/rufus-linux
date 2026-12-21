@@ -25,6 +25,16 @@ pub struct Fat32Params {
 /// 4Kn drives). On 512-byte sectors BIOS/syslinux int13 can boot the result;
 /// 4Kn volumes are UEFI-only.
 pub fn compute_params(partition_bytes: u64, bps: u32) -> Result<Fat32Params> {
+    compute_params_with_cluster(partition_bytes, bps, None)
+}
+
+/// Like [`compute_params`], with an optional manual cluster size in bytes.
+/// Must be a power of two between `bps` and `128 * bps`.
+pub fn compute_params_with_cluster(
+    partition_bytes: u64,
+    bps: u32,
+    cluster_bytes: Option<u32>,
+) -> Result<Fat32Params> {
     let gib = 1024u64 * 1024 * 1024;
     let mib = 1024u64 * 1024;
     let total_sectors = partition_bytes / bps as u64;
@@ -34,14 +44,26 @@ pub fn compute_params(partition_bytes: u64, bps: u32) -> Result<Fat32Params> {
     }
     let reserved = 32u32;
     let num_fats = 2u32;
-    // cluster size tiers (mirrors Windows/mkfs.vfat sizes), then shrink the
-    // cluster if the FAT32 minimum of 65525 clusters wouldn't be met — needed
-    // on 4096-byte-sector (4Kn) volumes where each sector is 8x bigger
-    let mut spc = cluster_tier(partition_bytes, mib, gib);
-    let data_estimate = total_sectors.saturating_sub(64); // reserved + FAT slack
-    while spc > 1 && (data_estimate / spc as u64) < 65525 {
-        spc /= 2;
-    }
+    let spc = if let Some(cb) = cluster_bytes {
+        if cb == 0 || !cb.is_power_of_two() || cb < bps {
+            return Err(Error::BadFat32("cluster size must be a power of two >= sector size"));
+        }
+        let s = cb / bps;
+        if s == 0 || s > 128 || !s.is_power_of_two() {
+            return Err(Error::BadFat32("cluster size exceeds 128 sectors"));
+        }
+        s
+    } else {
+        // cluster size tiers (mirrors Windows/mkfs.vfat sizes), then shrink the
+        // cluster if the FAT32 minimum of 65525 clusters wouldn't be met — needed
+        // on 4096-byte-sector (4Kn) volumes where each sector is 8x bigger
+        let mut s = cluster_tier(partition_bytes, mib, gib);
+        let data_estimate = total_sectors.saturating_sub(64); // reserved + FAT slack
+        while s > 1 && (data_estimate / s as u64) < 65525 {
+            s /= 2;
+        }
+        s
+    };
     // iterative: fat size depends on cluster count
     let mut spf: u32 = 0;
     let mut clusters;
@@ -121,7 +143,22 @@ pub fn format_fat32<W: Write + Seek>(
     zero_data: bool,
     progress: &mut dyn FnMut(u64, u64), // (done, total)
 ) -> Result<Fat32Params> {
-    let p = compute_params(partition_bytes, bps)?;
+    format_fat32_with_cluster(w, partition_bytes, bps, label, hidden_sectors, zero_data, None, progress)
+}
+
+/// Like [`format_fat32`], with an optional manual cluster size in bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn format_fat32_with_cluster<W: Write + Seek>(
+    w: &mut W,
+    partition_bytes: u64,
+    bps: u32,
+    label: &str,
+    hidden_sectors: u32,
+    zero_data: bool,
+    cluster_bytes: Option<u32>,
+    progress: &mut dyn FnMut(u64, u64), // (done, total)
+) -> Result<Fat32Params> {
+    let p = compute_params_with_cluster(partition_bytes, bps, cluster_bytes)?;
     let bps = p.bytes_per_sector as usize;
     // 1) boot sector + FSInfo + backup boot sector (reserved area = 32 sectors)
     let mut reserved = vec![0u8; p.reserved_sectors as usize * bps];

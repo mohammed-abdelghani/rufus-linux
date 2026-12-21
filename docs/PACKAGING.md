@@ -162,8 +162,10 @@ Attestations are viewable on the release's assets in the GitHub UI.
   `rust-toolchain.toml`.
 - Zig is pinned to 0.17.1 by version **and** SHA-256 in the workflows.
 - The type2-runtime bytes are pinned by SHA-256.
-- `SOURCE_DATE_EPOCH` is not yet set; tarball/gzip timestamps and
-  mksquashfs ordering mean byte-identical rebuilds are **not**
-  guaranteed today. What IS guaranteed: the published bytes are the
-  tested bytes (artifacts are passed between jobs, never rebuilt), and
-  checksums + attestations bind them to this workflow run.
+- `SOURCE_DATE_EPOCH` is set from `git log -1 --format=%ct` during
+  packaging: tarballs use sorted names, normalized uid/gid, `--mtime`,
+  and `gzip -n`; AppImage squashfs archives use `-mkfs-time` and
+  `-all-time`; `fpm` inherits `SOURCE_DATE_EPOCH` from the environment.
+  Published bytes are also always the tested bytes (artifacts are
+  passed between jobs, never rebuilt), and checksums + attestations
+  bind them to this workflow run.

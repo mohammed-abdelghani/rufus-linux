@@ -274,7 +274,7 @@ impl FileBrowser {
 
     fn is_image(name: &str) -> bool {
         let n = name.to_lowercase();
-        [".iso", ".img", ".gz", ".bin", ".vhd"]
+        [".iso", ".img", ".gz", ".xz", ".bz2", ".zst", ".zip", ".bin", ".vhd"]
             .iter()
             .any(|ext| n.ends_with(ext))
     }
@@ -1828,6 +1828,7 @@ impl App {
                 local_account: false,
                 regional_same_as_user: false,
                 offline_internal_drives: true,
+                disable_bitlocker: false,
             });
             self.ui.wue_open = true;
             self.ui_dirty = true;
@@ -1943,6 +1944,7 @@ impl App {
             },
             autorun: self.ui.extended_label,
             preserve_timestamps: self.ui.preserve_timestamps,
+            cluster_size_bytes: None,
         };
         let token = Arc::new(AtomicBool::new(false));
         self.ui.cancel_token = Some(token.clone());
@@ -2863,7 +2865,8 @@ impl App {
                                     2 => o.disable_data_collection = !o.disable_data_collection,
                                     3 => o.local_account = !o.local_account,
                                     4 => o.regional_same_as_user = !o.regional_same_as_user,
-                                    _ => o.offline_internal_drives = !o.offline_internal_drives,
+                                    5 => o.offline_internal_drives = !o.offline_internal_drives,
+                                    _ => o.disable_bitlocker = !o.disable_bitlocker,
                                 }
                             }
                             self.ui_dirty = true;
@@ -5300,6 +5303,7 @@ impl App {
                 local_account: false,
                 regional_same_as_user: false,
                 offline_internal_drives: true,
+                disable_bitlocker: false,
             });
             let checks = [
                 (
@@ -5327,6 +5331,11 @@ impl App {
                 (
                     "Prevent Windows To Go from accessing internal disks",
                     wue.offline_internal_drives,
+                ),
+                // Rufus: disable automatic BitLocker device encryption
+                (
+                    "Disable BitLocker automatic device encryption",
+                    wue.disable_bitlocker,
                 ),
             ];
             // label text area: checkbox at panel.x+30, text starts +22, right

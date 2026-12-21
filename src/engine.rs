@@ -219,6 +219,10 @@ pub struct Options {
     /// "Preserve timestamps" hidden setting (Rufus PreserveTimestamps,
     /// Alt-T): copy the ISO directory-record dates to the written files
     pub preserve_timestamps: bool,
+    /// Optional manual cluster size in bytes (Rufus IDC_CLUSTER_SIZE).
+    /// `None` uses the automatic size tier based on partition size.
+    #[serde(default)]
+    pub cluster_size_bytes: Option<u32>,
 }
 
 impl Default for Options {
@@ -241,6 +245,7 @@ impl Default for Options {
             disk_id: 0x80,
             autorun: true,
             preserve_timestamps: false,
+            cluster_size_bytes: None,
         }
     }
 }
@@ -269,6 +274,12 @@ pub enum WriteMode {
     NonBootable,
     /// FAT32 + FreeDOS boot files ("FreeDOS")
     FreeDos,
+    /// FAT32 + user-supplied MS-DOS boot files (IO.SYS, MSDOS.SYS, COMMAND.COM)
+    MsDos,
+    /// FAT32 + user-supplied UEFI Shell EFI binary (EFI/BOOT/BOOT*.EFI)
+    UefiShell,
+    /// FAT32 + ReactOS ISO or FreeLoader directory (freeldr.sys + freeldr.ini)
+    ReactOs,
     /// apply install.wim onto the drive ("Windows To Go" image option)
     WindowsToGo,
 }
@@ -291,6 +302,10 @@ pub struct WueOptions {
     /// in the offlineServicing pass; Rufus applies it to the image with DISM,
     /// we ship it in the same unattend.xml Windows picks up at first boot
     pub offline_internal_drives: bool,
+    /// Rufus "Disable BitLocker automatic device encryption"
+    /// (UNATTEND_DISABLE_BITLOCKER): sets PreventDeviceEncryption=1 under
+    /// HKLM\SYSTEM\CurrentControlSet\Control\BitLocker during specialize
+    pub disable_bitlocker: bool,
 }
 
 /// Build the Rufus-style unattend.xml for the selected customizations.
@@ -328,8 +343,14 @@ pub fn build_unattend_xml(o: &WueOptions, username: &str, locale: &str, tz: &str
     } else {
         ""
     };
+    // Rufus wue.c: disable automatic BitLocker device encryption during Setup
+    let bitlocker_block = if o.disable_bitlocker {
+        "  <settings pass=\"specialize\">\n    <component name=\"Microsoft-Windows-Deployment\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n      <RunSynchronous>\n        <RunSynchronousCommand wcm:action=\"add\">\n          <Order>1</Order>\n          <Path>reg add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\BitLocker\" /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>\n        </RunSynchronousCommand>\n      </RunSynchronous>\n    </component>\n  </settings>\n"
+    } else {
+        ""
+    };
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n{san_block}  <settings pass=\"windowsPE\">\n{locale_block}  </settings>\n  <settings pass=\"oobeSystem\">\n    <component name=\"Microsoft-Windows-International-Core\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n      <InputLocale>{locale}</InputLocale>\n      <SystemLocale>{locale}</SystemLocale>\n      <UILanguage>{locale}</UILanguage>\n      <UserLocale>{locale}</UserLocale>\n    </component>\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n{account}      <OOBE>\n{oobe}      </OOBE>\n      <TimeZone>{tz}</TimeZone>\n    </component>\n  </settings>\n</unattend>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n{san_block}{bitlocker_block}  <settings pass=\"windowsPE\">\n{locale_block}  </settings>\n  <settings pass=\"oobeSystem\">\n    <component name=\"Microsoft-Windows-International-Core\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n      <InputLocale>{locale}</InputLocale>\n      <SystemLocale>{locale}</SystemLocale>\n      <UILanguage>{locale}</UILanguage>\n      <UserLocale>{locale}</UserLocale>\n    </component>\n    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\n{account}      <OOBE>\n{oobe}      </OOBE>\n      <TimeZone>{tz}</TimeZone>\n    </component>\n  </settings>\n</unattend>\n"
     )
 }
 
@@ -430,8 +451,53 @@ pub struct WimImage {
 pub fn wim_image_list(iso_path: &Path) -> Result<Vec<WimImage>> {
     let mut f = std::fs::File::open(iso_path)?;
     let iso = iso9660::parse_iso(&mut f)?;
-    wim_editions_from_parsed(&mut f, &iso)
+    match wim_editions_from_parsed(&mut f, &iso) {
+        Ok(list) => Ok(list),
+        Err(e) if e.to_string().contains("compressed WIM XML") => {
+            wim_editions_via_wimlib(iso_path, &iso)
+        }
+        Err(e) => Err(e),
+    }
 }
+
+/// Fallback for WIM/ESD files whose XML metadata resource has
+/// WIM_RESHDR_FLAG_COMPRESSED (0x04) set: mount the ISO read-only if possible
+/// and query `wimlib-imagex info --xml`.
+fn wim_editions_via_wimlib(iso_path: &Path, iso: &IsoImage) -> Result<Vec<WimImage>> {
+    let tool = find_tool("wimlib-imagex")
+        .context("compressed WIM XML metadata requires wimlib-imagex")?;
+    let entry = find_windows_wim(iso)
+        .ok_or_else(|| anyhow::anyhow!("no sources/install.wim in the ISO"))?;
+    let mnt = format!("/tmp/rufus-linux-wiminfo-{}", std::process::id());
+    std::fs::create_dir_all(&mnt)?;
+    let mounted = Command::new("mount")
+        .args(["-o", "loop,ro", &iso_path.to_string_lossy(), &mnt])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !mounted {
+        let _ = std::fs::remove_dir_all(&mnt);
+        bail!("compressed WIM XML metadata could not be read without mount privileges");
+    }
+    let wim_path = Path::new(&mnt).join(&entry.path);
+    let out = Command::new(&tool)
+        .args(["info", "--xml"])
+        .arg(&wim_path)
+        .output();
+    let _ = unmount(&mnt);
+    let _ = std::fs::remove_dir_all(&mnt);
+    let out = out.context("failed to run wimlib-imagex info --xml")?;
+    if !out.status.success() {
+        bail!(
+            "wimlib-imagex info --xml failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(parse_wim_xml(&out.stdout))
+}
+
+/// WIM resource header flag indicating compressed resource bytes.
+const WIM_RESHDR_FLAG_COMPRESSED: u8 = 0x04;
 
 /// Edition list from an already-parsed ISO (seeks the open handle into the
 /// WIM's XML resource — consumes the caller's seek position).
@@ -453,8 +519,10 @@ pub fn wim_editions_from_parsed(f: &mut std::fs::File, iso: &IsoImage) -> Result
     let flags = hdr[0x4F];
     let off = u64::from_le_bytes(hdr[0x50..0x58].try_into().unwrap());
     let _uncompressed = u64::from_le_bytes(hdr[0x58..0x60].try_into().unwrap());
-    if flags != 0 {
-        bail!("compressed WIM XML metadata is not supported");
+    // Only WIM_RESHDR_FLAG_COMPRESSED (0x04) prevents reading raw XML bytes;
+    // other metadata flags (e.g. 0x02) still store uncompressed UTF-16LE XML.
+    if flags & WIM_RESHDR_FLAG_COMPRESSED != 0 {
+        bail!("compressed WIM XML metadata is not supported directly");
     }
     if size == 0 || size > 16 * 1024 * 1024 {
         bail!("implausible WIM XML size {size}");
@@ -776,6 +844,113 @@ pub fn detect_image_kind(path: &Path) -> ImageKind {
     }
 }
 
+/// Supported compression wrappers for raw/DD disk images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawCompression {
+    None,
+    Gzip,
+    Xz,
+    Bzip2,
+    Zstd,
+    Zip,
+}
+
+/// Detect the compression wrapper from a raw image file extension.
+pub fn detect_raw_compression(path: &Path) -> RawCompression {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("gz") => RawCompression::Gzip,
+        Some("xz") => RawCompression::Xz,
+        Some("bz2") => RawCompression::Bzip2,
+        Some("zst") | Some("zstd") => RawCompression::Zstd,
+        Some("zip") => RawCompression::Zip,
+        _ => RawCompression::None,
+    }
+}
+
+/// Return the standard UEFI removable-media boot filename for a PE binary
+/// (`BOOTX64.EFI`, `BOOTAA64.EFI`, or `BOOTIA32.EFI`), or `None` if invalid.
+pub fn efi_boot_filename(data: &[u8]) -> Option<&'static str> {
+    if data.len() < 0x40 || &data[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes(data[0x3C..0x40].try_into().ok()?) as usize;
+    if pe_off.checked_add(6)? > data.len() || &data[pe_off..pe_off + 4] != b"PE\0\0" {
+        return None;
+    }
+    let machine = u16::from_le_bytes(data[pe_off + 4..pe_off + 6].try_into().ok()?);
+    match machine {
+        0x8664 => Some("BOOTX64.EFI"),
+        0xAA64 => Some("BOOTAA64.EFI"),
+        0x014C => Some("BOOTIA32.EFI"),
+        _ => None,
+    }
+}
+
+/// Build a 512-byte Microsoft VHD Fixed Hard Disk footer (Format 1.0).
+pub fn build_vhd_footer(size_bytes: u64, uuid: [u8; 16], unix_ts: u64) -> [u8; 512] {
+    let mut f = [0u8; 512];
+    f[0..8].copy_from_slice(b"conectix");
+    f[8..12].copy_from_slice(&2u32.to_be_bytes()); // features: reserved (always 2)
+    f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // file format version 1.0
+    f[16..24].copy_from_slice(&u64::MAX.to_be_bytes()); // data offset (fixed disk)
+    // VHD epoch is 2000-01-01 00:00:00 UTC (946684800 seconds after Unix epoch)
+    let vhd_ts = unix_ts.saturating_sub(946_684_800).min(u32::MAX as u64) as u32;
+    f[24..28].copy_from_slice(&vhd_ts.to_be_bytes());
+    f[28..32].copy_from_slice(b"rufl"); // creator application
+    f[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // creator version 1.0
+    f[36..40].copy_from_slice(b"Wi2k"); // creator host OS
+    f[40..48].copy_from_slice(&size_bytes.to_be_bytes()); // original size
+    f[48..56].copy_from_slice(&size_bytes.to_be_bytes()); // current size
+
+    // CHS calculation per Microsoft Virtual Hard Disk Image Format Specification
+    let mut total_sectors = (size_bytes / 512).min(65535 * 16 * 255);
+    let (cyls, heads, spt): (u16, u8, u8) = if total_sectors >= 65535 * 16 * 63 {
+        let spt = 255u32;
+        let heads = 16u32;
+        let mut cth = total_sectors / spt as u64;
+        if cth >= 65535 * heads as u64 {
+            cth = 65535 * heads as u64;
+        }
+        ((cth / heads as u64) as u16, heads as u8, spt as u8)
+    } else {
+        let mut spt = 17u64;
+        let mut cth = total_sectors / spt;
+        let mut heads = (cth + 1023) / 1024;
+        if heads < 4 {
+            heads = 4;
+        }
+        if cth >= heads * 1024 || heads > 16 {
+            spt = 31;
+            heads = 16;
+            cth = total_sectors / spt;
+        }
+        if cth >= heads * 1024 {
+            spt = 63;
+            heads = 16;
+            cth = total_sectors / spt;
+        }
+        total_sectors = cth / heads;
+        (total_sectors as u16, heads as u8, spt as u8)
+    };
+    f[56..58].copy_from_slice(&cyls.to_be_bytes());
+    f[58] = heads;
+    f[59] = spt;
+    f[60..64].copy_from_slice(&2u32.to_be_bytes()); // disk type: fixed hard disk
+    // checksum at 64..68 (computed below with field zeroed)
+    f[68..84].copy_from_slice(&uuid);
+    let mut sum = 0u32;
+    for &b in &f {
+        sum = sum.wrapping_add(b as u32);
+    }
+    f[64..68].copy_from_slice(&(!sum).to_be_bytes());
+    f
+}
+
 /// Trailing-partition layout, computed from the disk end backwards:
 /// `[main][persistence][UEFI:NTFS]["BIOS Compatibility"]` <- end of disk.
 struct Layout {
@@ -912,6 +1087,9 @@ impl Engine {
         match self.options.write_mode {
             WriteMode::NonBootable => self.format_only(dev, progress),
             WriteMode::FreeDos => self.write_freedos(dev, progress),
+            WriteMode::MsDos => self.write_msdos(dev, image_path, progress),
+            WriteMode::UefiShell => self.write_uefi_shell(dev, image_path, progress),
+            WriteMode::ReactOs => self.write_reactos(dev, image_path, progress),
             WriteMode::WindowsToGo => self.write_windows_to_go(dev, image_path, progress),
             WriteMode::DiskImage => match detect_image_kind(image_path) {
                 ImageKind::Iso => self.write_iso_contents(dev, image_path, progress),
@@ -920,43 +1098,186 @@ impl Engine {
         }
     }
 
-    /// Raw byte-for-byte write (DD mode). Gzip-compressed images (.gz) are
-    /// decompressed on the fly (flate2).
+    /// Overwrite every byte of `dev` with zeroes (Rufus `Alt-Z` zero-drive).
+    /// Refuses system-root devices unless `allow_system_disk` is set.
+    pub fn zero_drive(
+        &self,
+        dev: &Device,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        if !self.options.allow_system_disk {
+            if let Some(mnt) = crate::device::system_root_mount(&dev.path) {
+                bail!(
+                    "{} hosts the root filesystem (mounted at {mnt}) — refusing to zero. \
+                     Pass --force if you really mean it.",
+                    dev.path
+                );
+            }
+        }
+        self.check_cancel()?;
+        progress(Progress {
+            phase: "open".into(),
+            done: 0,
+            total: dev.size,
+            message: format!("Opening {}", dev.path),
+        });
+        let mut disk = Disk::open(&dev.path)?;
+        let zeros = vec![0u8; 4 * 1024 * 1024];
+        let mut off = 0u64;
+        while off < dev.size {
+            self.check_cancel()?;
+            let len = (dev.size - off).min(zeros.len() as u64) as usize;
+            disk.write_at(off, &zeros[..len])?;
+            off += len as u64;
+            progress(Progress {
+                phase: "zero".into(),
+                done: off,
+                total: dev.size,
+                message: "Zeroing drive...".into(),
+            });
+        }
+        disk.file.sync_all()?;
+        progress(Progress {
+            phase: "done".into(),
+            done: dev.size,
+            total: dev.size,
+            message: "Zero drive complete".into(),
+        });
+        Ok(())
+    }
+
+    /// Save a block device (or image file) to a raw `.img` or fixed `.vhd`
+    /// file (Rufus "Save" drive-to-VHD feature).
+    pub fn save_drive_to_image(
+        &self,
+        dev: &Device,
+        out_path: &Path,
+        as_vhd: bool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        let mut src = std::fs::File::open(&dev.path)
+            .with_context(|| format!("cannot open {} for reading", dev.path))?;
+        let mut dst = std::fs::File::create(out_path)
+            .with_context(|| format!("cannot create {}", out_path.display()))?;
+        let total = dev.size;
+        let use_vhd = as_vhd
+            || out_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("vhd"))
+                .unwrap_or(false);
+        let mut buf = vec![0u8; 4 * 1024 * 1024];
+        let mut off = 0u64;
+        progress(Progress {
+            phase: "save".into(),
+            done: 0,
+            total,
+            message: format!("Saving {} to {}...", dev.path, out_path.display()),
+        });
+        loop {
+            self.check_cancel()?;
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n])?;
+            off += n as u64;
+            progress(Progress {
+                phase: "save".into(),
+                done: off,
+                total,
+                message: String::new(),
+            });
+        }
+        if use_vhd {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(946_684_800);
+            let mut uuid = [0u8; 16];
+            if let Ok(mut urnd) = std::fs::File::open("/dev/urandom") {
+                let _ = urnd.read_exact(&mut uuid);
+            }
+            let footer = build_vhd_footer(off, uuid, now);
+            dst.write_all(&footer)?;
+        }
+        dst.sync_all()?;
+        progress(Progress {
+            phase: "done".into(),
+            done: off,
+            total: off,
+            message: if use_vhd {
+                "Saved fixed VHD image".into()
+            } else {
+                "Saved raw disk image".into()
+            },
+        });
+        Ok(())
+    }
+
+    /// Raw byte-for-byte write (DD mode). Gzip images (.gz) are decompressed
+    /// natively via flate2; .xz, .bz2, .zst, and .zip images stream through
+    /// their corresponding system helper (xz, bzip2, zstd, unzip).
     fn write_raw(
         &self,
         dev: &Device,
         image_path: &Path,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        let is_gz = image_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("gz"))
-            .unwrap_or(false);
-        let src_file = std::fs::File::open(image_path)?;
-        let (img_size, mut src): (u64, Box<dyn Read>) = if is_gz {
-            // the gzip footer (ISIZE) holds the uncompressed size mod 2^32 —
-            // use it for accurate progress when available, else the device
-            // size is the bound
-            let mut sz = dev.size;
-            if let Ok(mut f) = std::fs::File::open(image_path) {
-                if f.seek(SeekFrom::End(-4)).is_ok() {
-                    let mut b = [0u8; 4];
-                    if f.read_exact(&mut b).is_ok() {
-                        let isize_ = u32::from_le_bytes(b) as u64;
-                        if isize_ > 0 {
-                            sz = isize_;
+        let compression = detect_raw_compression(image_path);
+        let mut child: Option<std::process::Child> = None;
+        let (img_size, mut src): (u64, Box<dyn Read>) = match compression {
+            RawCompression::Gzip => {
+                let src_file = std::fs::File::open(image_path)?;
+                // the gzip footer (ISIZE) holds the uncompressed size mod 2^32 —
+                // use it for accurate progress when available, else the device
+                // size is the bound
+                let mut sz = dev.size;
+                if let Ok(mut f) = std::fs::File::open(image_path) {
+                    if f.seek(SeekFrom::End(-4)).is_ok() {
+                        let mut b = [0u8; 4];
+                        if f.read_exact(&mut b).is_ok() {
+                            let isize_ = u32::from_le_bytes(b) as u64;
+                            if isize_ > 0 {
+                                sz = isize_;
+                            }
                         }
                     }
                 }
+                (sz, Box::new(flate2::read::GzDecoder::new(src_file)))
             }
-            (sz, Box::new(flate2::read::GzDecoder::new(src_file)))
-        } else {
-            let sz = std::fs::metadata(image_path)?.len();
-            if sz > dev.size {
-                bail!("image ({sz}) is larger than device ({})", dev.size);
+            RawCompression::Xz | RawCompression::Bzip2 | RawCompression::Zstd | RawCompression::Zip => {
+                let (bin, args, pkg): (&str, &[&str], &str) = match compression {
+                    RawCompression::Xz => ("xz", &["-dc"], "xz-utils"),
+                    RawCompression::Bzip2 => ("bzip2", &["-dc"], "bzip2"),
+                    RawCompression::Zstd => ("zstd", &["-dc"], "zstd"),
+                    RawCompression::Zip => ("unzip", &["-p"], "unzip"),
+                    _ => unreachable!(),
+                };
+                let tool = find_tool(bin)
+                    .with_context(|| format!("{bin} not found (install {pkg})"))?;
+                let mut proc = Command::new(&tool)
+                    .args(args)
+                    .arg(image_path)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .with_context(|| format!("failed to launch {tool}"))?;
+                let stdout = proc
+                    .stdout
+                    .take()
+                    .context("decompressor stdout unavailable")?;
+                child = Some(proc);
+                (dev.size, Box::new(stdout))
             }
-            (sz, Box::new(src_file))
+            RawCompression::None => {
+                let src_file = std::fs::File::open(image_path)?;
+                let sz = std::fs::metadata(image_path)?.len();
+                if sz > dev.size {
+                    bail!("image ({sz}) is larger than device ({})", dev.size);
+                }
+                (sz, Box::new(src_file))
+            }
         };
         progress(Progress {
             phase: "open".into(),
@@ -977,12 +1298,22 @@ impl Engine {
         let mut buf = vec![0u8; 4 * 1024 * 1024];
         let mut off = 0u64;
         loop {
-            self.check_cancel()?;
+            if let Err(e) = self.check_cancel() {
+                if let Some(mut c) = child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                return Err(e);
+            }
             let n = src.read(&mut buf)?;
             if n == 0 {
                 break;
             }
             if off + n as u64 > dev.size {
+                if let Some(mut c) = child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
                 bail!("image is larger than device ({})", dev.size);
             }
             disk.write_at(off, &buf[..n])?;
@@ -994,11 +1325,22 @@ impl Engine {
                 message: String::new(),
             });
         }
+        drop(src);
+        if let Some(c) = child.take() {
+            let out = c.wait_with_output()?;
+            if !out.status.success() {
+                bail!(
+                    "decompressor failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
         disk.file.sync_all()?;
         progress(Progress {
             phase: "done".into(),
-            done: img_size,
-            total: img_size,
+            done: off,
+            total: off,
             message: "Raw write complete".into(),
         });
         Ok(())
@@ -1614,13 +1956,14 @@ impl Engine {
                     pos: 0,
                 };
                 let fat_label = sanitize_fat_label(&self.options.fs_label);
-                fat32::format_fat32(
+                fat32::format_fat32_with_cluster(
                     &mut w,
                     part_bytes,
                     bps,
                     &fat_label,
                     part_start_lba as u32,
                     !self.options.quick,
+                    self.options.cluster_size_bytes,
                     &mut |d, t| {
                         progress(Progress {
                             phase: "format".into(),
@@ -1631,6 +1974,34 @@ impl Engine {
                     },
                 )?;
             }
+            FsKind::Exfat if find_tool("mkfs.exfat").is_none() => {
+                let mut w = RegionWriter {
+                    disk,
+                    base: part_start_lba * sector_size,
+                    pos: 0,
+                };
+                let serial = (part_start_lba as u32) ^ 0x4558_4654;
+                progress(Progress {
+                    phase: "format".into(),
+                    done: 0,
+                    total: part_bytes,
+                    message: "Formatting exFAT (native)...".into(),
+                });
+                crate::exfat::format_exfat(
+                    &mut w,
+                    part_bytes,
+                    bps,
+                    &self.options.fs_label,
+                    serial,
+                    self.options.cluster_size_bytes,
+                )?;
+                progress(Progress {
+                    phase: "format".into(),
+                    done: part_bytes,
+                    total: part_bytes,
+                    message: "Formatting exFAT (native)...".into(),
+                });
+            }
             FsKind::Ntfs | FsKind::Exfat => {
                 // external mkfs on the partition device node; mkfs.ntfs lives
                 // in /usr/sbin which is missing from some elevated PATHs
@@ -1640,7 +2011,7 @@ impl Engine {
                 } else {
                     find_tool("mkfs.exfat").context("mkfs.exfat not found (install exfatprogs)")?
                 };
-                let mut args: Vec<String> = vec!["-F".into()]; // fast/force where supported
+                let mut args: Vec<String>;
                 if matches!(self.options.fs, FsKind::Ntfs) {
                     args = vec![
                         "-Q".into(),
@@ -1648,8 +2019,16 @@ impl Engine {
                         "-L".into(),
                         self.options.fs_label.clone(),
                     ];
+                    if let Some(cb) = self.options.cluster_size_bytes {
+                        args.push("-c".into());
+                        args.push(cb.to_string());
+                    }
                 } else {
                     args = vec!["-n".into(), self.options.fs_label.clone()];
+                    if let Some(cb) = self.options.cluster_size_bytes {
+                        args.push("-c".into());
+                        args.push(cb.to_string());
+                    }
                 }
                 args.push(part_dev.clone());
                 let st = Command::new(&tool)
@@ -1987,6 +2366,211 @@ impl Engine {
             done: 1,
             total: 1,
             message: "FreeDOS stick ready".into(),
+        });
+        Ok(())
+    }
+
+    /// "MS-DOS" mode: writes a FAT32 DOS boot record using user-supplied
+    /// IO.SYS, MSDOS.SYS, and COMMAND.COM from `src_dir`. Proprietary MS-DOS
+    /// binaries are never bundled.
+    fn write_msdos(
+        &self,
+        dev: &Device,
+        src_dir: &Path,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        if self.options.fs != FsKind::Fat32 {
+            bail!("MS-DOS requires the FAT32 file system");
+        }
+        if !src_dir.is_dir() {
+            bail!(
+                "MS-DOS mode requires a directory containing IO.SYS, MSDOS.SYS, and COMMAND.COM: {}",
+                src_dir.display()
+            );
+        }
+        let find_ci = |want: &str| -> Result<PathBuf> {
+            for ent in std::fs::read_dir(src_dir)? {
+                let ent = ent?;
+                if ent.file_name().to_string_lossy().eq_ignore_ascii_case(want) {
+                    return Ok(ent.path());
+                }
+            }
+            bail!("missing required MS-DOS file '{want}' in {}", src_dir.display())
+        };
+        let io_sys = find_ci("IO.SYS")?;
+        let msdos_sys = find_ci("MSDOS.SYS")?;
+        let cmd_com = find_ci("COMMAND.COM")?;
+
+        let mut disk = Disk::open(&dev.path)?;
+        if disk.sector_size != 512 {
+            bail!("MS-DOS BIOS boot is not possible on {}-byte sectors", disk.sector_size);
+        }
+        let prep = self.partition_and_format(dev, &mut disk, progress)?;
+        let mut bpb = [0u8; 0x52 - 0x0B];
+        disk.read_at(prep.part_start_lba * 512 + 0x0B, &mut bpb)?;
+        let br = assemble_freedos_br(&bpb);
+        disk.write_at(prep.part_start_lba * 512, &br)?;
+        disk.write_at((prep.part_start_lba + 6) * 512, &br)?;
+        let mut fsinfo = [0u8; 512];
+        crate::fat32::write_fsinfo(&mut fsinfo);
+        disk.write_at((prep.part_start_lba + 1) * 512, &fsinfo)?;
+        disk.write_at((prep.part_start_lba + 7) * 512, &fsinfo)?;
+        disk.file.sync_all()?;
+
+        let mnt = format!("/tmp/rufus-linux-msdos-{}", dev.name);
+        std::fs::create_dir_all(&mnt)?;
+        detach_mounts(&dev.path);
+        mount_fs(&prep.part_dev, &mnt, FsKind::Fat32)?;
+        let result = (|| -> Result<()> {
+            progress(Progress {
+                phase: "copy".into(),
+                done: 0,
+                total: 3,
+                message: "Copying MS-DOS boot files...".into(),
+            });
+            std::fs::copy(&io_sys, Path::new(&mnt).join("IO.SYS"))?;
+            std::fs::copy(&msdos_sys, Path::new(&mnt).join("MSDOS.SYS"))?;
+            std::fs::copy(&cmd_com, Path::new(&mnt).join("COMMAND.COM"))?;
+            self.write_autorun_files(Path::new(&mnt))?;
+            Ok(())
+        })();
+        let _ = unmount(&mnt);
+        flush_partition(&prep.part_dev);
+        let _ = std::fs::remove_dir_all(&mnt);
+        result?;
+        apply_disk_id_masquerade(&mut disk, prep.disk_id_masquerade)?;
+        disk.file.sync_all()?;
+        progress(Progress {
+            phase: "done".into(),
+            done: 1,
+            total: 1,
+            message: "MS-DOS stick ready".into(),
+        });
+        Ok(())
+    }
+
+    /// "UEFI Shell" mode: formats FAT32 and installs a user-supplied UEFI
+    /// Shell `.efi` executable at `EFI/BOOT/BOOT{X64,AA64,IA32}.EFI`.
+    fn write_uefi_shell(
+        &self,
+        dev: &Device,
+        efi_path: &Path,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        if self.options.fs != FsKind::Fat32 {
+            bail!("UEFI Shell requires the FAT32 file system");
+        }
+        let efi_bytes = std::fs::read(efi_path)
+            .with_context(|| format!("cannot read UEFI Shell binary {}", efi_path.display()))?;
+        let boot_name = efi_boot_filename(&efi_bytes).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} is not a recognized UEFI PE executable (expected MZ/PE with x64, AA64, or IA32 machine type)",
+                efi_path.display()
+            )
+        })?;
+        let mut disk = Disk::open(&dev.path)?;
+        let prep = self.partition_and_format(dev, &mut disk, progress)?;
+        let mnt = format!("/tmp/rufus-linux-uefishell-{}", dev.name);
+        std::fs::create_dir_all(&mnt)?;
+        detach_mounts(&dev.path);
+        mount_fs(&prep.part_dev, &mnt, FsKind::Fat32)?;
+        let result = (|| -> Result<()> {
+            let boot_dir = Path::new(&mnt).join("EFI").join("BOOT");
+            std::fs::create_dir_all(&boot_dir)?;
+            progress(Progress {
+                phase: "copy".into(),
+                done: 0,
+                total: efi_bytes.len() as u64,
+                message: format!("Installing EFI/BOOT/{boot_name}..."),
+            });
+            std::fs::write(boot_dir.join(boot_name), &efi_bytes)?;
+            self.write_autorun_files(Path::new(&mnt))?;
+            Ok(())
+        })();
+        let _ = unmount(&mnt);
+        flush_partition(&prep.part_dev);
+        let _ = std::fs::remove_dir_all(&mnt);
+        result?;
+        disk.file.sync_all()?;
+        progress(Progress {
+            phase: "done".into(),
+            done: 1,
+            total: 1,
+            message: format!("UEFI Shell ready (EFI/BOOT/{boot_name})"),
+        });
+        Ok(())
+    }
+
+    /// "ReactOS" mode: writes a ReactOS ISO via ISO-contents mode, or installs
+    /// a user-supplied FreeLoader directory (`freeldr.sys` + optional `freeldr.ini`).
+    fn write_reactos(
+        &self,
+        dev: &Device,
+        src_path: &Path,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        if src_path.is_file() && detect_image_kind(src_path) == ImageKind::Iso {
+            return self.write_iso_contents(dev, src_path, progress);
+        }
+        if !src_path.is_dir() {
+            bail!(
+                "ReactOS mode requires a ReactOS ISO or directory containing freeldr.sys: {}",
+                src_path.display()
+            );
+        }
+        let freeldr = src_path.join("freeldr.sys");
+        if !freeldr.is_file() {
+            bail!("missing freeldr.sys in {}", src_path.display());
+        }
+        if self.options.fs != FsKind::Fat32 {
+            bail!("ReactOS FreeLoader mode requires FAT32");
+        }
+        let mut disk = Disk::open(&dev.path)?;
+        if disk.sector_size != 512 {
+            bail!("ReactOS BIOS boot is not possible on {}-byte sectors", disk.sector_size);
+        }
+        let prep = self.partition_and_format(dev, &mut disk, progress)?;
+        let mut bpb = [0u8; 0x52 - 0x0B];
+        disk.read_at(prep.part_start_lba * 512 + 0x0B, &mut bpb)?;
+        let br = assemble_freedos_br(&bpb);
+        disk.write_at(prep.part_start_lba * 512, &br)?;
+        disk.write_at((prep.part_start_lba + 6) * 512, &br)?;
+        let mut fsinfo = [0u8; 512];
+        crate::fat32::write_fsinfo(&mut fsinfo);
+        disk.write_at((prep.part_start_lba + 1) * 512, &fsinfo)?;
+        disk.write_at((prep.part_start_lba + 7) * 512, &fsinfo)?;
+        disk.file.sync_all()?;
+
+        let mnt = format!("/tmp/rufus-linux-reactos-{}", dev.name);
+        std::fs::create_dir_all(&mnt)?;
+        detach_mounts(&dev.path);
+        mount_fs(&prep.part_dev, &mnt, FsKind::Fat32)?;
+        let result = (|| -> Result<()> {
+            std::fs::copy(&freeldr, Path::new(&mnt).join("freeldr.sys"))?;
+            let ini_src = src_path.join("freeldr.ini");
+            let ini_dst = Path::new(&mnt).join("freeldr.ini");
+            if ini_src.is_file() {
+                std::fs::copy(&ini_src, &ini_dst)?;
+            } else {
+                std::fs::write(
+                    &ini_dst,
+                    b"[FREELOADER]\r\nDefaultOS=ReactOS\r\nTimeOut=5\r\n[Operating Systems]\r\nReactOS=\"ReactOS\"\r\n",
+                )?;
+            }
+            self.write_autorun_files(Path::new(&mnt))?;
+            Ok(())
+        })();
+        let _ = unmount(&mnt);
+        flush_partition(&prep.part_dev);
+        let _ = std::fs::remove_dir_all(&mnt);
+        result?;
+        apply_disk_id_masquerade(&mut disk, prep.disk_id_masquerade)?;
+        disk.file.sync_all()?;
+        progress(Progress {
+            phase: "done".into(),
+            done: 1,
+            total: 1,
+            message: "ReactOS FreeLoader stick ready".into(),
         });
         Ok(())
     }

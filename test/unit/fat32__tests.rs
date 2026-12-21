@@ -52,6 +52,18 @@ fn params_too_small_or_too_large() {
 }
 
 #[test]
+fn manual_cluster_size_override() {
+    let p = compute_params_with_cluster(512 * MIB, 512, Some(4096)).unwrap();
+    assert_eq!(p.sectors_per_cluster, 8);
+    let p2 = compute_params_with_cluster(1024 * MIB, 512, Some(8192)).unwrap();
+    assert_eq!(p2.sectors_per_cluster, 16);
+    // invalid: not power of two, smaller than sector, or > 128 sectors
+    assert!(compute_params_with_cluster(512 * MIB, 512, Some(3000)).is_err());
+    assert!(compute_params_with_cluster(512 * MIB, 512, Some(256)).is_err());
+    assert!(compute_params_with_cluster(512 * MIB, 512, Some(128 * 1024)).is_err());
+}
+
+#[test]
 fn format_produces_valid_on_disk_structures() {
     let bytes = 64 * MIB;
     let mut buf = Cursor::new(vec![0u8; bytes as usize]);

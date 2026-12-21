@@ -161,6 +161,111 @@ fn detect_image_kind_by_extension_and_magic() {
 }
 
 #[test]
+fn detect_raw_compression_extensions() {
+    assert_eq!(detect_raw_compression(Path::new("a.img")), RawCompression::None);
+    assert_eq!(detect_raw_compression(Path::new("a.img.gz")), RawCompression::Gzip);
+    assert_eq!(detect_raw_compression(Path::new("a.IMG.XZ")), RawCompression::Xz);
+    assert_eq!(detect_raw_compression(Path::new("a.img.bz2")), RawCompression::Bzip2);
+    assert_eq!(detect_raw_compression(Path::new("a.img.zst")), RawCompression::Zstd);
+    assert_eq!(detect_raw_compression(Path::new("a.img.zstd")), RawCompression::Zstd);
+    assert_eq!(detect_raw_compression(Path::new("a.zip")), RawCompression::Zip);
+}
+
+#[test]
+fn zero_drive_writes_all_zeroes() {
+    let dir = std::env::temp_dir().join(format!("rufus-zero-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("disk.img");
+    let size = 64 * 1024u64;
+    std::fs::write(&path, vec![0xAAu8; size as usize]).unwrap();
+    let dev = Device {
+        name: "disk.img".into(),
+        path: path.to_string_lossy().to_string(),
+        size,
+        model: "test".into(),
+        vendor: "test".into(),
+        removable: true,
+        serial: String::new(),
+        sector_size: 512,
+        bus: "test".into(),
+        tran: String::new(),
+    };
+    let eng = Engine::new(Options {
+        allow_system_disk: true,
+        ..Default::default()
+    });
+    eng.zero_drive(&dev, &mut |_| {}).unwrap();
+    let data = std::fs::read(&path).unwrap();
+    assert_eq!(data.len(), size as usize);
+    assert!(data.iter().all(|&b| b == 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vhd_footer_and_save_image() {
+    let size = 1024 * 1024u64;
+    let footer = build_vhd_footer(size, [0x42; 16], 1_700_000_000);
+    assert_eq!(&footer[0..8], b"conectix");
+    assert_eq!(u32::from_be_bytes(footer[8..12].try_into().unwrap()), 2);
+    assert_eq!(u64::from_be_bytes(footer[16..24].try_into().unwrap()), u64::MAX);
+    assert_eq!(u64::from_be_bytes(footer[40..48].try_into().unwrap()), size);
+    assert_eq!(u64::from_be_bytes(footer[48..56].try_into().unwrap()), size);
+    assert_eq!(u32::from_be_bytes(footer[60..64].try_into().unwrap()), 2); // Fixed
+    // Verify one's-complement checksum
+    let stored = u32::from_be_bytes(footer[64..68].try_into().unwrap());
+    let mut sum = 0u32;
+    for (i, &b) in footer.iter().enumerate() {
+        if !(64..68).contains(&i) {
+            sum = sum.wrapping_add(b as u32);
+        }
+    }
+    assert_eq!(stored, !sum);
+
+    // Round-trip save_drive_to_image -> .vhd
+    let dir = std::env::temp_dir().join(format!("rufus-vhd-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let src = dir.join("src.img");
+    let dst = dir.join("out.vhd");
+    let payload = vec![0x5Au8; 64 * 1024];
+    std::fs::write(&src, &payload).unwrap();
+    let dev = Device {
+        name: "src.img".into(),
+        path: src.to_string_lossy().to_string(),
+        size: payload.len() as u64,
+        model: "test".into(),
+        vendor: "test".into(),
+        removable: true,
+        serial: String::new(),
+        sector_size: 512,
+        bus: "test".into(),
+        tran: String::new(),
+    };
+    let eng = Engine::new(Options::default());
+    eng.save_drive_to_image(&dev, &dst, false, &mut |_| {}).unwrap();
+    let out = std::fs::read(&dst).unwrap();
+    assert_eq!(out.len(), payload.len() + 512);
+    assert_eq!(&out[payload.len()..payload.len() + 8], b"conectix");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn efi_boot_filename_detection() {
+    let make_pe = |machine: u16| -> Vec<u8> {
+        let mut buf = vec![0u8; 0x80];
+        buf[0..2].copy_from_slice(b"MZ");
+        buf[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+        buf[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+        buf
+    };
+    assert_eq!(efi_boot_filename(&make_pe(0x8664)), Some("BOOTX64.EFI"));
+    assert_eq!(efi_boot_filename(&make_pe(0xAA64)), Some("BOOTAA64.EFI"));
+    assert_eq!(efi_boot_filename(&make_pe(0x014C)), Some("BOOTIA32.EFI"));
+    assert_eq!(efi_boot_filename(&make_pe(0x9999)), None);
+    assert_eq!(efi_boot_filename(b"not-a-pe"), None);
+}
+
+#[test]
 fn unattend_xml_flags() {
     let all = WueOptions {
         bypass_tpm: true,
@@ -169,6 +274,7 @@ fn unattend_xml_flags() {
         local_account: true,
         regional_same_as_user: true,
         offline_internal_drives: true,
+        disable_bitlocker: true,
     };
     let xml = build_unattend_xml(&all, "testuser", "en-US", "Africa/Cairo");
     assert!(xml.starts_with("<?xml"));
@@ -180,7 +286,10 @@ fn unattend_xml_flags() {
     // offline internal disks (Rufus MSG_332): offlineServicing SanPolicy 4
     assert!(xml.contains("<settings pass=\"offlineServicing\">"));
     assert!(xml.contains("<SanPolicy>4</SanPolicy>"));
-    // nothing enabled -> no OOBE flags, no account, no SanPolicy
+    // BitLocker automatic device encryption bypass
+    assert!(xml.contains("<settings pass=\"specialize\">"));
+    assert!(xml.contains("PreventDeviceEncryption"));
+    // nothing enabled -> no OOBE flags, no account, no SanPolicy, no BitLocker
     let none = WueOptions {
         bypass_tpm: false,
         no_online_account: false,
@@ -188,11 +297,13 @@ fn unattend_xml_flags() {
         local_account: false,
         regional_same_as_user: false,
         offline_internal_drives: false,
+        disable_bitlocker: false,
     };
     let xml = build_unattend_xml(&none, "user", "en-US", "UTC");
     assert!(!xml.contains("HideOnlineAccountScreens"));
     assert!(!xml.contains("UserAccounts"));
     assert!(!xml.contains("SanPolicy"));
+    assert!(!xml.contains("PreventDeviceEncryption"));
 }
 
 #[test]

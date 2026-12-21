@@ -300,10 +300,14 @@ jobs:
           BIN="target/${{ matrix.target }}/release/rufus-linux"
 
           # generic tarball (binary + license + readme; portable/dev use)
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
           mkdir -p "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}"
           cp "$BIN" "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/rufus-linux"
           cp LICENSE README.md "dist/tar/rufus-linux-${TAG}-${ASSET_ARCH}/"
-          tar -C dist/tar -czf "dist/rufus-linux-${TAG}-${ASSET_ARCH}.tar.gz" "rufus-linux-${TAG}-${ASSET_ARCH}"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -C dist/tar -cf - "rufus-linux-${TAG}-${ASSET_ARCH}" \
+            | gzip -n > "dist/rufus-linux-${TAG}-${ASSET_ARCH}.tar.gz"
 
           # staging tree for deb/rpm
           mkdir -p dist/stage/usr/bin dist/stage/usr/share/licenses/rufus-linux dist/stage/usr/share/doc/rufus-linux
@@ -371,7 +375,7 @@ jobs:
           fpm -s dir -t rpm \
             -n rufus-linux -v "$VERSION" --iteration 5 \
             -a "$RPM_ARCH" --rpm-os linux \
-            --license "GPLv3+" \
+            --license "GPL-3.0-only" \
             --maintainer "$MAINTAINER" \
             --url "$HOMEPAGE" \
             --description "Rufus-compatible bootable USB creator for Linux" \
@@ -417,11 +421,14 @@ jobs:
           TAG="v${VERSION}"
           BIN="target/${{ matrix.target }}/release/rufus-linux"
 
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
           mkdir -p "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}"
           cp "$BIN" "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}/rufus-linux"
           cp LICENSE README.md "dist/tar/rufus-linux-${TAG}-${{ matrix.asset_arch }}/"
-          tar -C dist/tar -czf "dist/rufus-linux-${TAG}-${{ matrix.asset_arch }}.tar.gz" \
-            "rufus-linux-${TAG}-${{ matrix.asset_arch }}"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -C dist/tar -cf - "rufus-linux-${TAG}-${{ matrix.asset_arch }}" \
+            | gzip -n > "dist/rufus-linux-${TAG}-${{ matrix.asset_arch }}.tar.gz"
           ls -la dist/tar/
 
       - name: Upload dist artifact
@@ -629,11 +636,13 @@ jobs:
             install -m644 packaging/io.github.mohammed-abdelghani.rufus-linux.metainfo.xml "$APPDIR/usr/share/metainfo/"
             install -m644 LICENSE "$APPDIR/LICENSE"
             install -m755 packaging/appimage/AppRun "$APPDIR/AppRun"
-            # type2: runtime + squashfs, root-owned, reproducible-ish flags.
+            # type2: runtime + squashfs, root-owned, reproducible flags.
             # The type2-runtime's built-in extractor only decompresses
             # zlib/zstd — xz images fail with "supports only zlib, zstd".
+            SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+            export SOURCE_DATE_EPOCH
             mksquashfs "$APPDIR" "$APPDIR.sqfs" -root-owned -noappend -all-root \
-              -comp zstd -b 1M -no-xattrs -no-progress
+              -comp zstd -b 1M -no-xattrs -no-progress -mkfs-time "$SOURCE_DATE_EPOCH" -all-time "$SOURCE_DATE_EPOCH"
             RT="runtime/runtime-${ARCH}"
             cat "$RT" "$APPDIR.sqfs" > "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"
             chmod +x "dist-appimage/rufus-linux-${VERSION}-${ARCH}.AppImage"

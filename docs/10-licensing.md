@@ -8,7 +8,7 @@ Contributions are expected to be licensed under the same license, as stated in [
 
 ## Bundled assets
 
-Files under `assets/` include boot code and images from Rufus, ms-sys, Syslinux, FreeDOS, and GRUB2. Their provenance and stated licenses are documented in [Third-party assets and their provenance](../ASSETS.md). Some provenance entries are marked as open TODOs in that file; this document does not guess missing license details.
+Files under `assets/` include boot code and images from Rufus, ms-sys, Syslinux, FreeDOS, GRUB2, and UEFI:NTFS. Their provenance and SPDX licenses (including `GPL-2.0-or-later` compatibility with `GPL-3.0-only`) are documented in [Third-party assets and their provenance](../ASSETS.md).
 
 `packaging/` files are project-authored metadata and icons under the project license according to `ASSETS.md`.
 
@@ -22,7 +22,7 @@ cargo deny check licenses
 
 ## Release metadata note
 
-The release workflow declares the Debian package license as `GPL-3.0-only` and the RPM package license as `GPLv3+`. This is a metadata difference in `.github/workflows/release.yml`; the repository's crate and license file state GPL-3.0-only.
+The build workflow (`.github/workflows/build.yml`) declares `GPL-3.0-only` across Debian, RPM, Arch, and Alpine packages, matching `Cargo.toml`, `LICENSE`, and AppStream metadata.
 
 ## Trademarks
 

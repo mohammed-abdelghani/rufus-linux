@@ -14,23 +14,23 @@
     },
     {
       "id": "debian-netinst",
-      "url": "",
-      "sha256": "",
-      "size": 0,
+      "url": "https://cdimage.debian.org/debian-cd/13.8.0/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso",
+      "sha256": "3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e",
+      "size": 794820608,
       "file": "debian-netinst.iso",
       "raw": false,
       "gz": false,
-      "notes": "full-matrix only; URL+sha256 filled by maintainer before enabling"
+      "notes": "Debian 13.8.0 amd64 netinst (pinned from official SHA256SUMS)"
     },
     {
       "id": "ubuntu",
-      "url": "",
-      "sha256": "",
-      "size": 0,
+      "url": "https://releases.ubuntu.com/24.04.5/ubuntu-24.04.5-live-server-amd64.iso",
+      "sha256": "97f3d7ffb032c3eb3b23d2c8be9cc76e60c2c1f2c0146ba5ba9fe01cafae0fd8",
+      "size": 4080486400,
       "file": "ubuntu.iso",
       "raw": false,
       "gz": false,
-      "notes": "full-matrix only; large download, maintainer opt-in"
+      "notes": "Ubuntu 24.04.5 LTS live server amd64 (pinned from official SHA256SUMS)"
     }
   ]
 }

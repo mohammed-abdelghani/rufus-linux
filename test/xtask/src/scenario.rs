@@ -188,7 +188,11 @@ fn iso_matrix(
                         image: iso(img),
                         flags: Vec::new(),
                         env: vec![],
-                        size_mib: 512,
+                        size_mib: match *img {
+                            "debian-netinst" => 1024,
+                            "ubuntu" => 4608,
+                            _ => 512,
+                        },
                         // exFAT has no OVMF driver — firmware cannot hand off,
                         // so there is nothing to verify beyond the write
                         expect_boot: match fs {
@@ -221,7 +225,11 @@ fn iso_matrix(
                         image: iso(img),
                         flags: vec![],
                         env: vec![],
-                        size_mib: 512,
+                        size_mib: match *img {
+                            "debian-netinst" => 1024,
+                            "ubuntu" => 4608,
+                            _ => 512,
+                        },
                         // exFAT volumes are unreadable to OVMF anyway, so a
                         // "rejection" would be vacuous — skip the boot check
                         expect_boot: match fs {
@@ -316,7 +324,12 @@ pub fn generate(quick: bool) -> Vec<Scenario> {
                         flags: vec![],
                         env: vec![],
                         size_mib: 512,
-                        expect_boot: BootExpect::Progress,
+                        // exFAT has no OVMF driver — firmware cannot hand off,
+                        // matching iso_matrix() above
+                        expect_boot: match fs {
+                            Fs::Exfat => BootExpect::None,
+                            _ => BootExpect::Progress,
+                        },
                         needs_tools: fs_tools(fs),
                         needs_fixture: None,
                         expect_rc: 0,
